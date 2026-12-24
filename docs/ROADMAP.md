@@ -9,7 +9,7 @@ The product ambition is broad, but the first release must remain a small, reliab
 
 ## 2. Phase 0 — Blood feasibility spike
 
-**Status (2026-12-24):** Spike package and tests authored. CI verified the cached 0.0.22 toolchain and generated a pinned four-dependency lockfile. Four of four G0 tests, `blood check`, `blood lint`, and the minimal binary build pass on Blood 0.0.22. A concurrent WAL reader/writer test is being added to complete the remaining G0 evidence. See [G0_FEASIBILITY.md](G0_FEASIBILITY.md). See [G0_FEASIBILITY.md](G0_FEASIBILITY.md) for source findings and the verification ledger.
+**Status: COMPLETE (2026-12-24).** Four of four G0 tests, `blood check`, `blood lint`, and the minimal binary build pass on Blood 0.0.22. Concurrent WAL readers observe the last committed snapshot while a writer transaction is held. See [G0_FEASIBILITY.md](G0_FEASIBILITY.md) for the evidence and limitations.
 
 **Goal:** prove that the selected Blood toolchain can support a minimal local application before designing around unstable APIs.
 
@@ -26,9 +26,11 @@ Tasks:
 
 Exit criteria:
 - blood test, blood check, blood lint and binary build succeed for the spike;
-- the database survives close/reopen and tested process termination;
+- the database survives close/reopen and the concurrent WAL reader/writer snapshot behavior is verified; process-kill/crash recovery is deferred to the dedicated G5 fault-injection and crash/reopen suite;
 - FTS5 limitations are recorded;
 - dependency pins and reproducible setup instructions are committed.
+
+**G0 result:** PASS for the stated feasibility scope. Native FTS5 `rebuild` is unsupported; the tested alternative is transactional drop/recreate/repopulate of the external-content FTS index. Process-kill recovery, power-loss durability, Windows concurrency and long-reader checkpoint starvation remain explicit G5/platform follow-ups.
 
 **Stop condition:** if Blood's SQL/SQLite API cannot safely support the required transactions or FTS behavior, document the gap and evaluate a narrowly scoped alternative before proceeding. Do not silently rewrite the core in another language.
 

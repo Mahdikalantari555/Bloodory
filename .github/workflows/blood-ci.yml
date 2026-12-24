@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location \
-            https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh \
+            https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh \
             --output /tmp/blood-install.sh
           sh /tmp/blood-install.sh --version "$BLOOD_VERSION"
 

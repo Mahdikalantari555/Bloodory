@@ -4,7 +4,7 @@
 
 Bloodory is an independent memory infrastructure project. It gives agents a durable, inspectable and queryable memory store without binding the engine to a particular agent framework, model provider or cloud service.
 
-> **Project status: design / MVP planning.** This repository currently contains the product and engineering specifications. It does not yet contain an implemented or production-ready memory engine.
+> **Project status: Phase 0 / G0 feasibility complete.** The repository now contains a tested Blood 0.0.22 executable and SQLite/FTS5/JSON-RPC feasibility spike. The memory engine itself (G1+) is not yet implemented and this spike is not production-ready.
 
 ## Why Bloodory?
 
@@ -78,12 +78,41 @@ Vector retrieval is an extension point. It is not a release blocker until a comp
 - [API contract](docs/API_CONTRACT.md) — engine operations, MCP tools, CLI and HTTP surface.
 - [Roadmap and verification](docs/ROADMAP.md) — implementation sequence, test strategy and release gates.
 - [Research notes](docs/RESEARCH_NOTES.md) — Blood capability assessment, competitor analysis, decisions and open risks.
+- [G0 feasibility report](docs/G0_FEASIBILITY.md) — verified compiler/package baseline, SQLite/FTS5/WAL tests, CI evidence and limitations.
 
 ## Technology baseline
 
 The design is based on the official [Blood repository](https://github.com/anomalyco/blood), currently an early pre-alpha systems language. Its repository documents native compilation, compile-time ownership checking, structured concurrency, testable capability-based services, SQL, a Pure-Blood SQLite implementation (`bsqlite`), an SQL adapter (`sql.sqlite`), JSON, HTTP and transport-independent JSON-RPC.
 
 Blood's own README warns that it is pre-alpha, has known ownership-checker gaps, and that its cryptography and TLS are unaudited. Bloodory therefore must not rely on Blood TLS or cryptography for production security. Toolchain and package APIs must be pinned and verified during implementation.
+
+## G0 verified baseline
+
+The pinned Blood 0.0.22 feasibility package is implemented. GitHub Actions has verified:
+
+- 4/4 focused tests: in-memory and file-backed SQLite, parameterized CRUD, transaction rollback, FTS5 lifecycle, concurrent WAL readers during a write, JSON and JSON-RPC.
+- `blood check`, `blood lint`, and `blood build bloodory.main`.
+- Exact compiler and matching standard-library store: Blood 0.0.22, store vintage `97d9c993`.
+- Four dependency hashes pinned in `package.lock`.
+- Toolchain and project-analysis cache restore/save.
+
+Reproduce on Linux x86-64 with Clang 16+:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh -o /tmp/blood-install.sh
+sh /tmp/blood-install.sh --version 0.0.22
+export PATH="$HOME/.blood/bin:$PATH"
+blood --version
+blood pkg lock
+blood test
+blood check
+blood lint
+blood build bloodory.main -o /tmp/bloodory-g0
+```
+
+Important limitation: the pinned bsqlite FTS5 implementation rejects the native `rebuild` command. Bloodory verifies this negative case and tests a transactional external-content index recreation/repopulation fallback. WAL concurrent-reader behavior is verified on POSIX; Windows uses a different writer-locking model and is not covered by that concurrency test.
+
+G0 establishes only toolchain and persistence feasibility. It does not implement the canonical memory store, scopes, provenance, lifecycle, retrieval or agent interfaces.
 
 ## License and integrations
 
@@ -101,6 +130,6 @@ Bloodory is licensed under the MIT License. It is provider-neutral and has no Cl
 
 ## Current status
 
-Only design documents are committed at this stage. No runtime, SDK, MCP server, schema migration or performance claim should be treated as implemented until code and automated tests demonstrate it.
+G0 feasibility code and automated tests are now committed. No canonical memory runtime, SDK, MCP server, schema migration or performance claim should be treated as implemented yet.
 
-See [Roadmap and verification](docs/ROADMAP.md) for the next implementation gates.
+See [Roadmap and verification](docs/ROADMAP.md) for G1 and later implementation gates.
