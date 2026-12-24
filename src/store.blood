@@ -41,7 +41,7 @@ priv fn validate_draft(d: MemoryDraft) fails { StoreError } {
         fail StoreError.InvalidArgument
     }
     if d.valid_from_ms is Option.Some { value: from_ms }
-        && d.valid_to_ms is Option.Some { to_ms }
+        && d.valid_to_ms is Option.Some { value: to_ms }
         && to_ms < from_ms
     {
         fail StoreError.InvalidArgument
@@ -278,7 +278,7 @@ pub fn list_memories(actor_agent_id: str, scope_id: str, limit: u64) -> Vec<Memo
     fails { sql.Error, StoreError }
 {
     if limit == 0u64 || limit > 1000u64 { fail StoreError.InvalidArgument }
-    sql.tx(|tx: sql.Tx| {
+    sql.tx(|mut tx: sql.Tx| {
         let allowed = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scope_access a
             JOIN agents g ON g.agent_id = a.agent_id
