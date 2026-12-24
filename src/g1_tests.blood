@@ -92,6 +92,14 @@ test "G1: canonical schema rejects invalid memory and scope kinds" {
             [sql.text("memory-1"), sql.text("scope-1"), sql.text("agent-1"), sql.text("unknown"), sql.text("active"), sql.text("content"), sql.int(1i64), sql.int(1i64), sql.int(1i64)],
         )
         assert bad_memory is .Err(_)
+
+        let agent = register_agent("constraint-owner")?
+        let scope = create_scope(agent.agent_id, .Project, "constraint-scope", Option<str>.None, Option<i64>.None)?
+        let bad_confidence = try sql.exec(
+            "INSERT INTO memories(memory_id, scope_id, created_by_agent_id, memory_type, status, content, current_version, confidence, created_at_ms, updated_at_ms) VALUES('memory-bad-confidence', ?, ?, 'semantic', 'active', 'content', 1, 2.0, 1, 1)",
+            [sql.text(scope.scope_id), sql.text(agent.agent_id)],
+        )
+        assert bad_confidence is .Err(_)
     }
 }
 
