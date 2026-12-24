@@ -46,10 +46,10 @@ priv fn validate_draft(d: MemoryDraft) fails { StoreError } {
     {
         fail StoreError.InvalidArgument
     }
-    if d.confidence is Option.Some { v } && (v < 0.0 || v > 1.0) {
+    if d.confidence is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
         fail StoreError.InvalidArgument
     }
-    if d.importance is Option.Some { v } && (v < 0.0 || v > 1.0) {
+    if d.importance is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
         fail StoreError.InvalidArgument
     }
     let _ = try std.json.format_pretty(d.metadata_json) catch { _ => fail StoreError.InvalidArgument }
