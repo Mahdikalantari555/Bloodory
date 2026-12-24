@@ -75,6 +75,68 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
     }
 }
 
+priv fn portable_memory(mut tx: sql.Tx, move record: MemoryRecord) -> PortableMemory
+    fails { sql.Error }
+{
+    let record_id = record.memory_id.clone()
+    let version_rows = tx.query_as<MemoryVersion>(sql"
+        SELECT memory_id, version, content, summary, metadata_json,
+               recorded_at_ms, recorded_by_agent_id, change_reason
+        FROM memory_versions
+        WHERE memory_id = $record_id
+        ORDER BY version ASC
+    ")?;
+    let versions: Vec<PortableVersion> = version_rows.map(|v: MemoryVersion| -> PortableVersion {
+        PortableVersion {
+            version: v.version,
+            content: v.content.clone(),
+            summary: v.summary.clone(),
+            metadata_json: v.metadata_json.clone(),
+            recorded_at_ms: v.recorded_at_ms,
+            change_reason: v.change_reason.clone(),
+        }
+    })
+    let provenance_rows = tx.query_as<ProvenanceRecord>(sql"
+        SELECT provenance_id, memory_id, memory_version, source_kind, source_ref, source_label,
+               source_timestamp_ms, extraction_method, provider_name, provider_model,
+               metadata_json, created_at_ms
+        FROM provenance
+        WHERE memory_id = $record_id
+        ORDER BY memory_version ASC, provenance_id ASC
+    ")?;
+    let provenance: Vec<PortableProvenance> = provenance_rows.map(|p: ProvenanceRecord| -> PortableProvenance {
+        PortableProvenance {
+            memory_version: p.memory_version,
+            source_kind: p.source_kind.clone(),
+            source_ref: p.source_ref.clone(),
+            source_label: p.source_label.clone(),
+            source_timestamp_ms: p.source_timestamp_ms,
+            extraction_method: p.extraction_method.clone(),
+            provider_name: p.provider_name.clone(),
+            provider_model: p.provider_model.clone(),
+            metadata_json: p.metadata_json.clone(),
+            created_at_ms: p.created_at_ms,
+        }
+    })
+    PortableMemory {
+        memory_type: record.memory_type,
+        status: record.status,
+        content: record.content,
+        summary: record.summary,
+        current_version: record.current_version,
+        confidence: record.confidence,
+        importance: record.importance,
+        valid_from_ms: record.valid_from_ms,
+        valid_to_ms: record.valid_to_ms,
+        observed_at_ms: record.observed_at_ms,
+        created_at_ms: record.created_at_ms,
+        updated_at_ms: record.updated_at_ms,
+        expires_at_ms: record.expires_at_ms,
+        versions,
+        provenance,
+    }
+}
+
 /// Export one authorized scope as deterministic JSON. Memory, version and provenance arrays are
 /// ordered by stable keys; volatile export timestamps and database-local IDs are omitted.
 pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
@@ -98,72 +160,17 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
             WHERE scope_id = $scope_id AND deleted_at_ms IS NULL
             ORDER BY memory_id ASC
         ")?;
-        let exported: Vec<PortableMemory> = Vec.new<PortableMemory>()
-        for record in records {
-            let record_id = record.memory_id.clone()
-            let version_rows = tx.query_as<MemoryVersion>(sql"
-                SELECT memory_id, version, content, summary, metadata_json,
-                       recorded_at_ms, recorded_by_agent_id, change_reason
-                FROM memory_versions
-                WHERE memory_id = $record_id
-                ORDER BY version ASC
-            ")?;
-            let versions: Vec<PortableVersion> = version_rows.map(|v: MemoryVersion| -> PortableVersion {
-                PortableVersion {
-                    version: v.version,
-                    content: v.content.clone(),
-                    summary: v.summary.clone(),
-                    metadata_json: v.metadata_json.clone(),
-                    recorded_at_ms: v.recorded_at_ms,
-                    change_reason: v.change_reason.clone(),
-                }
-            })
-            let provenance_rows = tx.query_as<ProvenanceRecord>(sql"
-                SELECT provenance_id, memory_id, memory_version, source_kind, source_ref, source_label,
-                       source_timestamp_ms, extraction_method, provider_name, provider_model,
-                       metadata_json, created_at_ms
-                FROM provenance
-                WHERE memory_id = $record_id
-                ORDER BY memory_version ASC, provenance_id ASC
-            ")?;
-            let provenance: Vec<PortableProvenance> = provenance_rows.map(|p: ProvenanceRecord| -> PortableProvenance {
-                PortableProvenance {
-                    memory_version: p.memory_version,
-                    source_kind: p.source_kind.clone(),
-                    source_ref: p.source_ref.clone(),
-                    source_label: p.source_label.clone(),
-                    source_timestamp_ms: p.source_timestamp_ms,
-                    extraction_method: p.extraction_method.clone(),
-                    provider_name: p.provider_name.clone(),
-                    provider_model: p.provider_model.clone(),
-                    metadata_json: p.metadata_json.clone(),
-                    created_at_ms: p.created_at_ms,
-                }
-            })
-            exported.push(PortableMemory {
-                memory_type: record.memory_type,
-                status: record.status,
-                content: record.content,
-                summary: record.summary,
-                current_version: record.current_version,
-                confidence: record.confidence,
-                importance: record.importance,
-                valid_from_ms: record.valid_from_ms,
-                valid_to_ms: record.valid_to_ms,
-                observed_at_ms: record.observed_at_ms,
-                created_at_ms: record.created_at_ms,
-                updated_at_ms: record.updated_at_ms,
-                expires_at_ms: record.expires_at_ms,
-                versions,
-                provenance,
-            })
-        }
-        std.json.encode(ExportEnvelope {
+        let exported: Vec<PortableMemory> = Vec.from_fn(records.len(), |i| -> PortableMemory fails { sql.Error } {
+            portable_memory(mut tx, records[i].clone())?
+        })?;
+        let payload = std.json.encode(ExportEnvelope {
             format: "bloodory.scope-export",
             schema_version: 1i64,
             source_scope_id: scope_id.clone(),
             memories: exported,
         })
+        if payload.len() > 16777216u64 { fail StoreError.InvalidArgument }
+        payload
     })?
 }
 
