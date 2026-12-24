@@ -146,7 +146,7 @@ This table must be updated from actual CI results; source inspection is not runt
 | Transaction rollback | PASS (Run #7) |
 | FTS5 create/index/query/delete/rebuild | PASS (Run #7): external-content insert/delete triggers; native rebuild command explicitly unsupported and verified as a negative case; transactional recreate/repopulate fallback passes |
 | WAL mode and checkpoint | PASS (Run #7) |
-| Concurrent reader/writer stress behavior | Not yet demonstrated by the spike; upstream semantics inspected |
+| Concurrent reader/writer stress behavior | Dedicated test added; CI execution pending |
 | JSON encode/decode | PASS (Run #7) |
 | JSON-RPC handler | PASS (Run #7) |
 | \`blood test\`, \`blood check\`, \`blood lint\`, binary build | Pending CI |

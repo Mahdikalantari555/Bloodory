@@ -28,6 +28,33 @@ impl jsonrpc.Handler for RpcProbe {
     }
 }
 
+priv fn count_two_concurrent() -> (i64, i64) needs { sql.Db, std.tasks.Tasks } fails { sql.Error } {
+    let r1: Result<i64, sql.Error> = .Err(sql.Error.Internal)
+    let r2: Result<i64, sql.Error> = .Err(sql.Error.Internal)
+    scope {
+        let t1 = fork { sql.scalar<i64>("SELECT count(*) FROM durable", [])? }
+        let t2 = fork { sql.scalar<i64>("SELECT count(*) FROM durable", [])? }
+        r1 = std.tasks.Task.join(move t1)
+        r2 = std.tasks.Task.join(move t2)
+    }
+    let a = match r1 {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+    let b = match r2 {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+    (a, b)
+}
+
+priv fn run_wal_tx_with_concurrent_reads() -> (i64, i64) needs { sql.Db, std.tasks.Tasks } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> (i64, i64) {
+        let _ = tx.exec(sql"INSERT INTO durable(id, value) VALUES(\${8i64}, \${"uncommitted"})")?
+        count_two_concurrent()?
+    })?
+}
+
 test "G0: in-memory SQLite parameterized CRUD and transaction rollback" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         sql.exec_script("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
@@ -145,6 +172,17 @@ test "G0: file-backed SQLite survives close and reopen with WAL" {
             )? == "survives reopen"
             assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
             let _ = sql.sqlite.Sqlite.wal_checkpoint()?
+
+            // On POSIX WAL, concurrent reader tasks must see the committed snapshot
+            // while the single writer transaction holds an uncommitted insert.
+            if (std.sys.Env.var("OS") ?? "") != "Windows_NT" {
+                let (seen_a, seen_b) = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                    run_wal_tx_with_concurrent_reads()?
+                }
+                assert seen_a == 1i64
+                assert seen_b == 1i64
+                assert sql.scalar<i64>("SELECT count(*) FROM durable", [])? == 2i64
+            }
         }
     }
 }

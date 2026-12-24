@@ -58,12 +58,11 @@ jobs:
 
       - name: Restore Blood project analysis cache
         id: blood-store-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             .blood/store
             .blood/store-main
-          save-always: true
           key: blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-${{ hashFiles('package.blood', 'workspace.blood', 'package.lock', '**/*.blood') }}
           restore-keys: |
             blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-
@@ -134,6 +133,15 @@ jobs:
               echo "Project checks will activate when package.blood or workspace.blood is committed."
             fi
           } 2>&1 | tee "$LOG"
+
+      - name: Save Blood project analysis cache
+        if: ${{ !cancelled() && steps.blood-store-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .blood/store
+            .blood/store-main
+          key: blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-${{ hashFiles('package.blood', 'workspace.blood', 'package.lock', '**/*.blood') }}
 
       - name: Upload diagnostics
         if: always()

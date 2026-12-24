@@ -9,7 +9,7 @@ The product ambition is broad, but the first release must remain a small, reliab
 
 ## 2. Phase 0 — Blood feasibility spike
 
-**Status (2026-12-24):** Spike package and tests authored. CI verified the cached 0.0.22 toolchain and generated a pinned four-dependency lockfile. Four of four G0 tests pass and `blood check` passes on Blood 0.0.22. The native FTS5 `rebuild` command is unsupported; the transactional drop/recreate/repopulate alternative passes. A project lint warning is being corrected; binary build remains pending. See [G0_FEASIBILITY.md](G0_FEASIBILITY.md). See [G0_FEASIBILITY.md](G0_FEASIBILITY.md) for source findings and the verification ledger.
+**Status (2026-12-24):** Spike package and tests authored. CI verified the cached 0.0.22 toolchain and generated a pinned four-dependency lockfile. Four of four G0 tests, `blood check`, `blood lint`, and the minimal binary build pass on Blood 0.0.22. A concurrent WAL reader/writer test is being added to complete the remaining G0 evidence. See [G0_FEASIBILITY.md](G0_FEASIBILITY.md). See [G0_FEASIBILITY.md](G0_FEASIBILITY.md) for source findings and the verification ledger.
 
 **Goal:** prove that the selected Blood toolchain can support a minimal local application before designing around unstable APIs.
 
