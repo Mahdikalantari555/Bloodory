@@ -404,7 +404,7 @@ pub fn update_memory(
             ) VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'memory.update',
                      $memory_id, $next_version, 'success', $updated, '{}')
         ")?;
-        MemoryReceipt { memory_id, version: next_version, operation_id }
+        MemoryReceipt { memory_id: memory_id.clone(), version: next_version, operation_id }
     })?
 }
 
