@@ -1,5 +1,35 @@
 namespace bloodory
 
+priv fn test_provenance(label: str) -> ProvenanceInput {
+    ProvenanceInput {
+        source_kind: "test",
+        source_ref: Option<str>.None,
+        source_label: Option<str>.Some { value: label },
+        source_timestamp_ms: Option<i64>.None,
+        extraction_method: Option<str>.Some { value: "direct" },
+        provider_name: Option<str>.None,
+        provider_model: Option<str>.None,
+        metadata_json: "{}",
+    }
+}
+
+priv fn test_draft(scope_id: str, content: str) -> MemoryDraft {
+    MemoryDraft {
+        scope_id,
+        memory_type: .Semantic,
+        content,
+        summary: Option<str>.None,
+        confidence: Option<f64>.Some { value: 0.8 },
+        importance: Option<f64>.Some { value: 0.5 },
+        valid_from_ms: Option<i64>.None,
+        valid_to_ms: Option<i64>.None,
+        observed_at_ms: Option<i64>.None,
+        expires_at_ms: Option<i64>.None,
+        metadata_json: "{\"origin\":\"test\"}",
+        provenance: test_provenance("fixture"),
+    }
+}
+
 test "G1: canonical schema migration is idempotent and records version" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         assert migrate()? == 1u64
@@ -62,5 +92,114 @@ test "G1: canonical schema rejects invalid memory and scope kinds" {
             [sql.text("memory-1"), sql.text("scope-1"), sql.text("agent-1"), sql.text("unknown"), sql.text("active"), sql.text("content"), sql.int(1i64), sql.int(1i64), sql.int(1i64)],
         )
         assert bad_memory is .Err(_)
+    }
+}
+
+test "G1: register agent, create scope, remember and retrieve" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let agent = register_agent("writer")?
+        let scope = create_scope(agent.agent_id, .Project, "project", Option<str>.None, Option<i64>.None)?
+        let receipt = remember(agent.agent_id, test_draft(scope.scope_id, "canonical memory"))?
+        assert receipt.version == 1i64
+        let found = get_memory(agent.agent_id, receipt.memory_id)?
+        let .Some(memory) = found else { fail StoreError.NotFound }
+        assert memory.content == "canonical memory"
+        assert memory.current_version == 1i64
+        assert memory.memory_type == "semantic"
+        let listed = list_memories(agent.agent_id, scope.scope_id, 10u64)?
+        assert listed.len() == 1u64
+        assert listed[0].memory_id == receipt.memory_id
+        assert sql.scalar<i64>("SELECT count(*) FROM provenance WHERE memory_id = ?", [sql.text(receipt.memory_id)])? == 1i64
+        assert sql.scalar<i64>("SELECT count(*) FROM audit_events WHERE target_id = ?", [sql.text(receipt.memory_id)])? == 1i64
+    }
+}
+
+test "G1: scope grants are explicit and read-only access cannot write" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let owner = register_agent("owner")?
+        let outsider = register_agent("outsider")?
+        let scope = create_scope(owner.agent_id, .Project, "private", Option<str>.None, Option<i64>.None)?
+        let denied = try remember(outsider.agent_id, test_draft(scope.scope_id, "must not be written"))
+        assert denied is .Err(StoreError.PermissionDenied)
+        assert get_memory(outsider.agent_id, "missing")? is .None
+
+        grant_scope_access(owner.agent_id, scope.scope_id, outsider.agent_id, true, false)?
+        let receipt = remember(owner.agent_id, test_draft(scope.scope_id, "shared read-only"))?
+        let readable = get_memory(outsider.agent_id, receipt.memory_id)?
+        assert readable is .Some(_)
+        let listed = list_memories(outsider.agent_id, scope.scope_id, 10u64)?
+        assert listed.len() == 1u64
+        let write_denied = try remember(outsider.agent_id, test_draft(scope.scope_id, "no write"))
+        assert write_denied is .Err(StoreError.PermissionDenied)
+    }
+}
+
+test "G1: child scopes do not inherit parent access" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let owner = register_agent("owner")?
+        let other = register_agent("other")?
+        let parent = create_scope(owner.agent_id, .Project, "parent", Option<str>.None, Option<i64>.None)?
+        let child = create_scope(owner.agent_id, .Session, "child", Option<str>.Some { value: parent.scope_id }, Option<i64>.None)?
+        grant_scope_access(owner.agent_id, parent.scope_id, other.agent_id, true, true)?
+        let denied = try list_memories(other.agent_id, child.scope_id, 10u64)
+        assert denied is .Err(StoreError.PermissionDenied)
+    }
+}
+
+test "G1: update appends immutable version and stale writes conflict" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let agent = register_agent("writer")?
+        let scope = create_scope(agent.agent_id, .User, "owner", Option<str>.None, Option<i64>.None)?
+        let receipt = remember(agent.agent_id, test_draft(scope.scope_id, "version one"))?
+        let update = MemoryUpdate {
+            content: "version two",
+            summary: Option<str>.Some { value: "updated" },
+            metadata_json: "{\"revision\":2}",
+            change_reason: Option<str>.Some { value: "corrected" },
+            provenance: test_provenance("update"),
+        }
+        let updated = update_memory(agent.agent_id, receipt.memory_id, 1i64, update)?
+        assert updated.version == 2i64
+        let current = get_memory(agent.agent_id, receipt.memory_id)?
+        let .Some(current_memory) = current else { fail StoreError.NotFound }
+        assert current_memory.content == "version two"
+        assert current_memory.current_version == 2i64
+        let old = get_memory_version(agent.agent_id, receipt.memory_id, 1i64)?
+        let .Some(v1) = old else { fail StoreError.NotFound }
+        assert v1.content == "version one"
+        let stale_update = MemoryUpdate {
+            content: "stale overwrite",
+            summary: Option<str>.None,
+            metadata_json: "{}",
+            change_reason: Option<str>.None,
+            provenance: test_provenance("stale"),
+        }
+        let stale = try update_memory(agent.agent_id, receipt.memory_id, 1i64, stale_update)
+        assert stale is .Err(StoreError.VersionConflict { expected: 1, actual: 2 })
+        assert sql.scalar<i64>("SELECT count(*) FROM memory_versions WHERE memory_id = ?", [sql.text(receipt.memory_id)])? == 2i64
+        assert sql.scalar<i64>("SELECT count(*) FROM provenance WHERE memory_id = ?", [sql.text(receipt.memory_id)])? == 2i64
+    }
+}
+
+test "G1: invalid temporal interval and malformed metadata are rejected" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let agent = register_agent("writer")?
+        let scope = create_scope(agent.agent_id, .Session, "session", Option<str>.None, Option<i64>.None)?
+        let bad_interval = test_draft(scope.scope_id, "bad interval")
+        bad_interval.valid_from_ms = Option<i64>.Some { value: 20i64 }
+        bad_interval.valid_to_ms = Option<i64>.Some { value: 10i64 }
+        let interval_result = try remember(agent.agent_id, bad_interval)
+        assert interval_result is .Err(StoreError.InvalidArgument)
+
+        let bad_json = test_draft(scope.scope_id, "bad json")
+        bad_json.metadata_json = "{broken"
+        let json_result = try remember(agent.agent_id, bad_json)
+        assert json_result is .Err(_)
+        assert sql.scalar<i64>("SELECT count(*) FROM memories", [])? == 0i64
     }
 }
