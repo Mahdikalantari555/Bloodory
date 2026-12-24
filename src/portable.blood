@@ -108,7 +108,7 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
                 WHERE memory_id = $record_id
                 ORDER BY version ASC
             ")?;
-            let versions: Vec<PortableVersion> = version_rows.map(|v: MemoryVersion| -> PortableVersion {
+            let versions: Vec<PortableVersion> = version_rows.map(|move v: MemoryVersion| -> PortableVersion {
                 PortableVersion {
                     version: v.version,
                     content: v.content,
@@ -126,7 +126,7 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
                 WHERE memory_id = $record_id
                 ORDER BY memory_version ASC, provenance_id ASC
             ")?;
-            let provenance: Vec<PortableProvenance> = provenance_rows.map(|p: ProvenanceRecord| -> PortableProvenance {
+            let provenance: Vec<PortableProvenance> = provenance_rows.map(|move p: ProvenanceRecord| -> PortableProvenance {
                 PortableProvenance {
                     memory_version: p.memory_version,
                     source_kind: p.source_kind,
