@@ -116,6 +116,24 @@ priv const G1_MIGRATIONS: [sql.Migration; 1] = [
 
             CREATE INDEX audit_operation ON audit_events(operation_id);
             CREATE INDEX audit_target ON audit_events(target_id, target_version);
+
+            CREATE TRIGGER memory_versions_immutable_update
+            BEFORE UPDATE ON memory_versions
+            BEGIN
+                SELECT RAISE(ABORT, 'memory versions are immutable');
+            END;
+
+            CREATE TRIGGER provenance_immutable_update
+            BEFORE UPDATE ON provenance
+            BEGIN
+                SELECT RAISE(ABORT, 'provenance is immutable');
+            END;
+
+            CREATE TRIGGER audit_events_immutable_update
+            BEFORE UPDATE ON audit_events
+            BEGIN
+                SELECT RAISE(ABORT, 'audit events are immutable');
+            END;
         """
     }
 ]

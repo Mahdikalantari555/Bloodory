@@ -116,7 +116,7 @@ jobs:
                 cp package.lock artifacts/package.lock
               fi
               echo "=== blood test ==="
-              blood test
+              blood test --timeout 60
               echo
               echo "=== blood check ==="
               blood check
