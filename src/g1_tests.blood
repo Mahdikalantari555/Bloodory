@@ -326,6 +326,15 @@ test "G1: deterministic export and validated import preserve version and provena
         assert payload == export_scope(agent.agent_id, source.scope_id)?
 
         let target = create_scope(agent.agent_id, .Project, "target", Option<str>.None, Option<i64>.None)?
+        let invalid_rejected: bool = try {
+            let _ = import_scope(agent.agent_id, target.scope_id, "not-json")?
+            false
+        } catch {
+            StoreError.InvalidArgument => true,
+            err => fail err,
+        }
+        assert invalid_rejected
+        assert list_memories(agent.agent_id, target.scope_id, 10u64)?.len() == 0u64
         assert import_scope(agent.agent_id, target.scope_id, payload)? == 1u64
         let imported = list_memories(agent.agent_id, target.scope_id, 10u64)?
         assert imported.len() == 1u64
