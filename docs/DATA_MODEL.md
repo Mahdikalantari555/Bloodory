@@ -1,0 +1,285 @@
+# Bloodory Data Model
+
+**Status:** Proposed schema — not yet migrated or executed  
+**Date:** 2026-12-24
+
+This document defines the canonical relational model for the MVP. SQL snippets are illustrative design DDL, not a claim that the current Blood compiler or bsqlite accepts every statement exactly as written. Validate every migration against the pinned toolchain and bsqlite feature set.
+
+## 1. Modeling rules
+
+- Canonical records live in relational tables.
+- Every durable mutation has provenance and a version.
+- Version history is append-only until explicit deletion/retention.
+- Current-state columns are projections for efficient reads.
+- Relationships are explicit and typed.
+- Valid time and recorded time are distinct.
+- Scope authorization is checked before retrieval.
+- Derived records retain lineage to their source versions.
+
+Use opaque stable IDs (UUIDv7 or another documented sortable ID format). Do not rely on SQLite rowids as public identifiers.
+
+## 2. Core entities
+
+- **Scope:** visibility boundary: instance, user, project, agent or session. Parent-child relationships allow policy inheritance, but inheritance must be explicit and tested. Default access is deny.
+- **Agent:** logical local caller identity. It is not a cryptographic credential. The interface adapter must establish which agent identity is making a request.
+- **Memory:** current projection of a memory item: type, content, scope, lifecycle status, current version, temporal fields and ranking metadata.
+- **MemoryVersion:** immutable snapshot of a memory at a point in recorded time. An update creates a new version instead of mutating history.
+- **Provenance:** describes where a memory or version came from and how it was produced.
+- **Relation:** typed directed edge between memories or entities. Initial types include supports, contradicts, derived_from, supersedes, related_to and references.
+- **ConflictCase:** reviewable set of potentially conflicting claims. A conflict case never deletes or overwrites its members by itself.
+- **AuditEvent:** structured record of an operation. It should not duplicate sensitive memory content.
+- **Embedding:** optional metadata for a vector representation: provider, model, model version, dimensions, normalization and payload reference. Actual vector storage/index is deferred until selected.
+
+## 3. Proposed schema
+
+The following is conceptual SQLite DDL. It must be adapted and tested against the exact supported SQLite/FTS5 subset in the pinned bsqlite release.
+
+~~~sql
+CREATE TABLE schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  checksum TEXT NOT NULL,
+  applied_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE agents (
+  agent_id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  disabled_at_ms INTEGER
+);
+
+CREATE TABLE scopes (
+  scope_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('instance','user','project','agent','session')),
+  parent_scope_id TEXT REFERENCES scopes(scope_id),
+  owner_agent_id TEXT REFERENCES agents(agent_id),
+  display_name TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER
+);
+
+CREATE TABLE memories (
+  memory_pk INTEGER PRIMARY KEY,
+  memory_id TEXT NOT NULL UNIQUE,
+  scope_id TEXT NOT NULL REFERENCES scopes(scope_id),
+  created_by_agent_id TEXT REFERENCES agents(agent_id),
+  memory_type TEXT NOT NULL CHECK (
+    memory_type IN ('episodic','semantic','procedural','working','temporal')
+  ),
+  status TEXT NOT NULL CHECK (
+    status IN ('active','superseded','archived','expired','pending_review')
+  ),
+  content TEXT NOT NULL,
+  summary TEXT,
+  current_version INTEGER NOT NULL,
+  confidence REAL,
+  importance REAL,
+  valid_from_ms INTEGER,
+  valid_to_ms INTEGER,
+  observed_at_ms INTEGER,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER,
+  deleted_at_ms INTEGER,
+  CHECK (valid_to_ms IS NULL OR valid_from_ms IS NULL OR valid_to_ms >= valid_from_ms)
+);
+
+CREATE INDEX memories_scope_type_status
+  ON memories(scope_id, memory_type, status);
+CREATE INDEX memories_valid_time
+  ON memories(valid_from_ms, valid_to_ms);
+CREATE INDEX memories_expiry
+  ON memories(expires_at_ms) WHERE expires_at_ms IS NOT NULL;
+
+CREATE TABLE memory_versions (
+  memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  summary TEXT,
+  metadata_json TEXT NOT NULL,
+  recorded_at_ms INTEGER NOT NULL,
+  recorded_by_agent_id TEXT REFERENCES agents(agent_id),
+  change_reason TEXT,
+  PRIMARY KEY(memory_id, version)
+);
+
+CREATE TABLE provenance (
+  provenance_id TEXT PRIMARY KEY,
+  memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+  memory_version INTEGER NOT NULL,
+  source_kind TEXT NOT NULL,
+  source_ref TEXT,
+  source_label TEXT,
+  source_timestamp_ms INTEGER,
+  extraction_method TEXT,
+  provider_name TEXT,
+  provider_model TEXT,
+  metadata_json TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  FOREIGN KEY(memory_id, memory_version)
+    REFERENCES memory_versions(memory_id, version) ON DELETE CASCADE
+);
+
+CREATE TABLE relations (
+  relation_id TEXT PRIMARY KEY,
+  from_memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+  to_memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+  relation_type TEXT NOT NULL,
+  weight REAL,
+  created_at_ms INTEGER NOT NULL,
+  created_by_agent_id TEXT REFERENCES agents(agent_id),
+  metadata_json TEXT NOT NULL,
+  CHECK (from_memory_id <> to_memory_id)
+);
+
+CREATE INDEX relations_from_type ON relations(from_memory_id, relation_type);
+CREATE INDEX relations_to_type ON relations(to_memory_id, relation_type);
+
+CREATE TABLE conflict_cases (
+  conflict_id TEXT PRIMARY KEY,
+  scope_id TEXT NOT NULL REFERENCES scopes(scope_id),
+  status TEXT NOT NULL CHECK (
+    status IN ('open','resolved','dismissed','superseded')
+  ),
+  rationale TEXT NOT NULL,
+  resolution_memory_id TEXT REFERENCES memories(memory_id),
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  resolved_at_ms INTEGER
+);
+
+CREATE TABLE conflict_members (
+  conflict_id TEXT NOT NULL REFERENCES conflict_cases(conflict_id) ON DELETE CASCADE,
+  memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+  memory_version INTEGER NOT NULL,
+  member_role TEXT NOT NULL,
+  PRIMARY KEY(conflict_id, memory_id, memory_version),
+  FOREIGN KEY(memory_id, memory_version)
+    REFERENCES memory_versions(memory_id, version) ON DELETE CASCADE
+);
+
+CREATE TABLE audit_events (
+  event_id TEXT PRIMARY KEY,
+  operation_id TEXT NOT NULL,
+  actor_agent_id TEXT REFERENCES agents(agent_id),
+  scope_id TEXT REFERENCES scopes(scope_id),
+  event_type TEXT NOT NULL,
+  target_id TEXT,
+  target_version INTEGER,
+  outcome TEXT NOT NULL,
+  occurred_at_ms INTEGER NOT NULL,
+  metadata_json TEXT NOT NULL
+);
+
+CREATE TABLE index_jobs (
+  job_id TEXT PRIMARY KEY,
+  target_id TEXT NOT NULL,
+  target_version INTEGER NOT NULL,
+  job_type TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  last_error_code TEXT
+);
+~~~
+
+### FTS5 index
+
+Preferred initial design is an external-content FTS5 table over the current memory projection, with triggers or explicit transactional maintenance. Conceptual definition:
+
+~~~sql
+CREATE VIRTUAL TABLE memory_fts USING fts5(
+  content,
+  summary,
+  content='memories',
+  content_rowid='memory_pk',
+  tokenize='unicode61'
+);
+~~~
+
+The bsqlite README documents FTS5 support with specific constraints: supported configurations include default content-bearing, contentless and external-content tables, with a limited tokenizer/options set; several FTS5 options such as prefix indexes are unsupported. Verify exact syntax, triggers and query behavior in integration tests before adopting this DDL.
+
+## 4. Temporal semantics
+
+Two time axes are mandatory:
+
+- valid_from_ms / valid_to_ms: the interval during which the claim is considered true in the modeled world;
+- recorded_at_ms: when Bloodory stored that version.
+
+observed_at_ms records when the source observation occurred, which may differ from both.
+
+All timestamps are UTC. A null end time means open-ended, not unknown. Unknown start time remains null and must not be fabricated.
+
+A later version does not automatically mean a fact became true later. Version time and valid time are separate.
+
+## 5. Versioning invariants
+
+1. Version numbers start at 1 and increase monotonically per memory.
+2. A version row is immutable.
+3. Updating content creates the next version and updates memories.current_version in one transaction.
+4. A caller may provide expected_version; mismatch returns a concurrency conflict.
+5. Provenance attaches to an exact memory version.
+6. Consolidated memories identify the exact source versions used.
+7. Historical retrieval must specify whether it asks for recorded-time or valid-time history.
+
+## 6. Relationship semantics
+
+| Relation | Direction | Meaning |
+|---|---|---|
+| supports | source → target | Evidence supports the target claim |
+| contradicts | source → target | Claims may be incompatible |
+| derived_from | derived → source | Derived memory lineage |
+| supersedes | new → old | New claim replaces old in a defined context |
+| related_to | symmetric by convention | Semantic association |
+| references | source → target | Explicit reference |
+
+Do not infer transitivity for these relations unless a future specification explicitly defines it. A relation edge is evidence of a recorded relationship, not necessarily proof that the underlying claims are true.
+
+## 7. Consolidation lineage
+
+A consolidated memory must link to all source memory versions through derived_from relations or a dedicated lineage table. The consolidation operation should store:
+- operation ID;
+- exact source IDs and versions;
+- strategy/version;
+- provider/model metadata if a provider was used;
+- human/agent approval state;
+- resulting memory ID/version.
+
+If a source version is later deleted, the product must define whether the derived memory is also deleted, redacted or retained with a broken-lineage marker. This is an open retention-policy decision.
+
+## 8. Deletion and retention
+
+Deletion is a data lifecycle operation, not just a status update.
+
+A forget operation must:
+- verify scope authorization;
+- delete canonical content and versions according to the requested scope;
+- remove FTS and vector representations;
+- handle derived records and relations according to explicit cascade policy;
+- avoid retaining content in audit metadata;
+- return the exact deletion scope and any copies that cannot be affected (for example backups).
+
+Expired records may first become expired and later be physically purged by a deterministic maintenance operation. Working/session memories should have bounded default retention.
+
+## 9. Migration policy
+
+- migrations are ordered and immutable after release;
+- each migration has a checksum;
+- migration execution is serialized;
+- migration runs in a transaction when the underlying DDL supports it;
+- startup refuses unknown newer schema versions;
+- migration tests start from every supported prior schema;
+- backup is recommended before destructive migration;
+- migration failure must leave the database either at the old valid version or in an explicitly recoverable state.
+
+## 10. Schema questions to resolve in implementation
+
+- exact ID format and collision strategy;
+- whether scope inheritance is stored as closure rows or resolved recursively;
+- whether FTS triggers are supported reliably by the pinned bsqlite release;
+- whether metadata_json should be normalized for frequently filtered fields;
+- conflict member version retention behavior;
+- exact cascade semantics for derived memories;
+- whether content encryption is required for the first public release.
