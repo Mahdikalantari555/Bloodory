@@ -57,7 +57,13 @@ pub fn MemoryStatus.db_value(s: MemoryStatus) -> str {
     }
 }
 
-@derive(Show)
+@derive(Copy, Eq, Show)
+pub enum ScopeAccess {
+    ReadOnly,
+    ReadWrite,
+}
+
+@derive(Copy, Eq, Show)
 pub enum StoreError {
     InvalidArgument,
     NotFound,
