@@ -40,6 +40,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Prepare Blood analysis cache directories
+        run: mkdir -p .blood/store .blood/store-main
+
       - name: Install native build prerequisites
         run: |
           sudo apt-get update
@@ -130,7 +133,6 @@ jobs:
               echo "Project checks will activate when package.blood or workspace.blood is committed."
             fi
           } 2>&1 | tee "$LOG"
-          mkdir -p .blood/store .blood/store-main
 
       - name: Upload diagnostics
         if: always()
