@@ -50,7 +50,7 @@ priv fn count_two_concurrent() -> (i64, i64) needs { sql.Db, std.tasks.Tasks } f
 
 priv fn run_wal_tx_with_concurrent_reads() -> (i64, i64) needs { sql.Db, std.tasks.Tasks } fails { sql.Error } {
     sql.tx_write(|mut tx: sql.Tx| -> (i64, i64) {
-        let _ = tx.exec(sql"INSERT INTO durable(id, value) VALUES(\${8i64}, \${"uncommitted"})")?
+        let _ = tx.exec(sql.frag("INSERT INTO durable(id, value) VALUES(8, 'uncommitted')"))?
         count_two_concurrent()?
     })?
 }
