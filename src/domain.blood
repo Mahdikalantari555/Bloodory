@@ -150,7 +150,7 @@ pub struct MemoryUpdate {
     pub provenance: ProvenanceInput,
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct MemoryReceipt {
     pub memory_id: str,
     pub version: i64,

@@ -31,7 +31,7 @@ priv fn test_draft(scope_id: str, content: str) -> MemoryDraft {
 }
 
 test "G1: canonical schema migration is idempotent and records version" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         assert migrate()? == 1u64
         assert migrate()? == 0u64
         assert schema_version()? == 1i64
@@ -43,7 +43,7 @@ test "G1: canonical schema migration is idempotent and records version" {
 }
 
 test "G1: schema migration rejects checksum drift" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         assert migrate()? == 1u64
         let changed = try sql.migrate([
             sql.Migration {
@@ -58,7 +58,7 @@ test "G1: schema migration rejects checksum drift" {
 }
 
 test "G1: failed migration rolls back its DDL and data" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         let failed = try sql.migrate([
             sql.Migration {
                 version: 1,
@@ -79,7 +79,7 @@ test "G1: failed migration rolls back its DDL and data" {
 }
 
 test "G1: canonical schema rejects invalid memory and scope kinds" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         migrate()?
         let bad_scope = try sql.exec(
             "INSERT INTO scopes(scope_id, kind, owner_agent_id, display_name, created_at_ms) VALUES(?, ?, ?, ?, ?)",
@@ -96,7 +96,7 @@ test "G1: canonical schema rejects invalid memory and scope kinds" {
 }
 
 test "G1: register agent, create scope, remember and retrieve" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         migrate()?
         let agent = register_agent("writer")?
         let scope = create_scope(agent.agent_id, .Project, "project", Option<str>.None, Option<i64>.None)?
@@ -116,7 +116,7 @@ test "G1: register agent, create scope, remember and retrieve" {
 }
 
 test "G1: scope grants are explicit and read-only access cannot write" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         migrate()?
         let owner = register_agent("owner")?
         let outsider = register_agent("outsider")?
@@ -137,7 +137,7 @@ test "G1: scope grants are explicit and read-only access cannot write" {
 }
 
 test "G1: child scopes do not inherit parent access" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         migrate()?
         let owner = register_agent("owner")?
         let other = register_agent("other")?
@@ -150,7 +150,7 @@ test "G1: child scopes do not inherit parent access" {
 }
 
 test "G1: update appends immutable version and stale writes conflict" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         migrate()?
         let agent = register_agent("writer")?
         let scope = create_scope(agent.agent_id, .User, "owner", Option<str>.None, Option<i64>.None)?
@@ -194,7 +194,7 @@ test "G1: update appends immutable version and stale writes conflict" {
 }
 
 test "G1: invalid temporal interval and malformed metadata are rejected" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         migrate()?
         let agent = register_agent("writer")?
         let scope = create_scope(agent.agent_id, .Session, "session", Option<str>.None, Option<i64>.None)?
