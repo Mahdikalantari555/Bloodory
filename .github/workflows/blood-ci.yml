@@ -63,6 +63,7 @@ jobs:
           path: |
             .blood/store
             .blood/store-main
+          save-always: true
           key: blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-${{ hashFiles('package.blood', 'workspace.blood', 'package.lock', '**/*.blood') }}
           restore-keys: |
             blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-

@@ -6,6 +6,7 @@ priv struct JsonProbe {
     label: str,
 }
 
+@derive(Copy)
 priv struct RpcProbe {
     calls: u64,
 }
@@ -56,7 +57,7 @@ test "G0: in-memory SQLite parameterized CRUD and transaction rollback" {
             false
         } catch {
             sql.Error.Internal => true,
-            _ => false,
+            err => fail err,
         }
         assert rolled_back
         assert sql.scalar<i64>("SELECT count(*) FROM notes", [])? == 1i64
