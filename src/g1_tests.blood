@@ -17,7 +17,7 @@ priv fn test_draft(scope_id: str, content: str) -> MemoryDraft {
     MemoryDraft {
         scope_id: scope_id.clone(),
         memory_type: .Semantic,
-        content,
+        content: content.clone(),
         summary: Option<str>.None,
         confidence: Option<f64>.Some { value: 0.8 },
         importance: Option<f64>.Some { value: 0.5 },
@@ -154,7 +154,7 @@ test "G1: child scopes do not inherit parent access" {
         let owner = register_agent("owner")?
         let other = register_agent("other")?
         let parent = create_scope(owner.agent_id, .Project, "parent", Option<str>.None, Option<i64>.None)?
-        let child = create_scope(owner.agent_id, .Session, "child", Option<str>.Some { value: parent.scope_id }, Option<i64>.None)?
+        let child = create_scope(owner.agent_id, .Session, "child", Option<str>.Some { value: parent.scope_id.clone() }, Option<i64>.None)?
         grant_scope_access(owner.agent_id, parent.scope_id, other.agent_id, true, true)?
         let denied: bool = try {
             let _ = list_memories(other.agent_id, child.scope_id, 10u64)?
