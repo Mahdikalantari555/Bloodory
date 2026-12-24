@@ -57,20 +57,19 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
         fail StoreError.InvalidArgument
     }
     for i in 0..memory.provenance.len() {
-        let p = memory.provenance[i]
-        if p.memory_version < 1i64 || p.memory_version > memory.current_version
-            || p.source_kind.trim().is_empty() || p.source_kind.len() > 64u64
-            || p.metadata_json.len() > 65536u64
+        if memory.provenance[i].memory_version < 1i64 || memory.provenance[i].memory_version > memory.current_version
+            || memory.provenance[i].source_kind.trim().is_empty() || memory.provenance[i].source_kind.len() > 64u64
+            || memory.provenance[i].metadata_json.len() > 65536u64
         {
             fail StoreError.InvalidArgument
         }
-        if p.source_ref is Option.Some { value } && value.len() > 4096u64 {
+        if memory.provenance[i].source_ref is Option.Some { value } && value.len() > 4096u64 {
             fail StoreError.InvalidArgument
         }
-        if p.source_label is Option.Some { value } && value.len() > 512u64 {
+        if memory.provenance[i].source_label is Option.Some { value } && value.len() > 512u64 {
             fail StoreError.InvalidArgument
         }
-        let _ = try { std.json.Value.parse(p.metadata_json)? } catch {
+        let _ = try { std.json.Value.parse(memory.provenance[i].metadata_json)? } catch {
             std.json.Bad { .. } => fail StoreError.InvalidArgument,
         }
     }
