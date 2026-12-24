@@ -32,14 +32,14 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
     if memory.importance is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
         fail StoreError.InvalidArgument
     }
-    if memory.current_version < 1i64 || memory.current_version as u64 != memory.versions.len() {
+    if memory.current_version < 1i64 || memory.current_version.to_u64() != memory.versions.len() {
         fail StoreError.InvalidArgument
     }
     if memory.versions.len() == 0u64 || memory.versions.len() > 10000u64 {
         fail StoreError.InvalidArgument
     }
     for i in 0..memory.versions.len() {
-        if memory.versions[i].version != i as i64 + 1i64
+        if memory.versions[i].version != i.to_i64() + 1i64
             || memory.versions[i].content.trim().is_empty()
             || memory.versions[i].content.len() > 1000000u64
             || memory.versions[i].metadata_json.len() > 65536u64
