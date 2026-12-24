@@ -46,7 +46,7 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
         {
             fail StoreError.InvalidArgument
         }
-        let _ = try { std.json.Value.parse(version.metadata_json)? } catch {
+        let _ = try { std.json.Value.parse(memory.versions[i].metadata_json)? } catch {
             std.json.Bad { .. } => fail StoreError.InvalidArgument,
         }
     }
@@ -56,7 +56,8 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
     {
         fail StoreError.InvalidArgument
     }
-    for p in memory.provenance {
+    for i in 0..memory.provenance.len() {
+        let p = memory.provenance[i]
         if p.memory_version < 1i64 || p.memory_version > memory.current_version
             || p.source_kind.trim().is_empty() || p.source_kind.len() > 64u64
             || p.metadata_json.len() > 65536u64
@@ -187,8 +188,8 @@ pub fn import_scope(actor_agent_id: str, target_scope_id: str, payload: str) -> 
     {
         fail StoreError.InvalidArgument
     }
-    for memory in envelope.memories {
-        validate_portable_memory(memory)?
+    for i in 0..envelope.memories.len() {
+        validate_portable_memory(envelope.memories[i])?
     }
 
     let operation_id = new_id()?
