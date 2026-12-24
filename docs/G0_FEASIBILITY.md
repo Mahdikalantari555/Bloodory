@@ -142,9 +142,9 @@ This table must be updated from actual CI results; source inspection is not runt
 | Minimal executable | Implemented; build pending |
 | In-memory SQLite open/close | Test authored; execution pending |
 | File-backed close/reopen persistence | Test authored; execution pending |
-| Parameterized CRUD | Test authored; execution pending |
+| Parameterized CRUD | Run #5 PASS for insert/read; update/delete now added; rerun pending |
 | Transaction rollback | Test authored; execution pending |
-| FTS5 create/index/query/delete/rebuild | Test authored; execution pending |
+| FTS5 create/index/query/delete/rebuild | Run #5 FAIL (direct virtual-table DELETE unsupported); external-content + triggers test authored; rerun pending |
 | WAL mode and checkpoint | Test authored; execution pending |
 | Concurrent reader/writer stress behavior | Not yet demonstrated by the spike; upstream semantics inspected |
 | JSON encode/decode | Test authored; execution pending |

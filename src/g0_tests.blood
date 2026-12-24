@@ -39,6 +39,14 @@ test "G0: in-memory SQLite parameterized CRUD and transaction rollback" {
             "SELECT body FROM notes WHERE id = ?",
             [sql.int(1i64)],
         )? == "first note"
+        assert sql.exec(
+            "UPDATE notes SET body = ? WHERE id = ?",
+            [sql.text("updated note"), sql.int(1i64)],
+        )? == 1i64
+        assert sql.scalar<str>(
+            "SELECT body FROM notes WHERE id = ?",
+            [sql.int(1i64)],
+        )? == "updated note"
 
         let rolled_back: bool = try {
             sql.tx_write(|mut tx: sql.Tx| -> () {
@@ -52,38 +60,52 @@ test "G0: in-memory SQLite parameterized CRUD and transaction rollback" {
         }
         assert rolled_back
         assert sql.scalar<i64>("SELECT count(*) FROM notes", [])? == 1i64
+        assert sql.exec("DELETE FROM notes WHERE id = ?", [sql.int(1i64)])? == 1i64
+        assert sql.scalar<i64>("SELECT count(*) FROM notes", [])? == 0i64
     }
 }
 
 test "G0: FTS5 create, index, query, delete, and rebuild" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
-        sql.exec_script("CREATE VIRTUAL TABLE documents USING fts5(body)")?
+        sql.exec_script(
+            "CREATE TABLE documents(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+             CREATE VIRTUAL TABLE documents_fts USING fts5(body, content='documents', content_rowid='id');
+             CREATE TRIGGER documents_ai AFTER INSERT ON documents BEGIN
+                 INSERT INTO documents_fts(rowid, body) VALUES(new.id, new.body);
+             END;
+             CREATE TRIGGER documents_ad AFTER DELETE ON documents BEGIN
+                 INSERT INTO documents_fts(documents_fts, rowid, body) VALUES('delete', old.id, old.body);
+             END;",
+        )?
         let _ = sql.exec(
-            "INSERT INTO documents(body) VALUES(?), (?)",
-            [sql.text("alpha canopy water"), sql.text("beta soil moisture")],
+            "INSERT INTO documents(id, body) VALUES(?, ?), (?, ?)",
+            [
+                sql.int(1i64), sql.text("alpha canopy water"),
+                sql.int(2i64), sql.text("beta soil moisture"),
+            ],
         )?
         assert sql.scalar<i64>(
-            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            "SELECT count(*) FROM documents_fts WHERE documents_fts MATCH ?",
             [sql.text("canopy")],
         )? == 1i64
         assert sql.scalar<i64>(
-            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            "SELECT count(*) FROM documents_fts WHERE documents_fts MATCH ?",
             [sql.text("soil")],
         )? == 1i64
 
-        let _ = sql.exec("DELETE FROM documents WHERE rowid = ?", [sql.int(1i64)])?
+        let _ = sql.exec("DELETE FROM documents WHERE id = ?", [sql.int(1i64)])?
         assert sql.scalar<i64>(
-            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            "SELECT count(*) FROM documents_fts WHERE documents_fts MATCH ?",
             [sql.text("canopy")],
         )? == 0i64
 
-        let _ = sql.exec("INSERT INTO documents(documents) VALUES('rebuild')", [])?
+        let _ = sql.exec("INSERT INTO documents_fts(documents_fts) VALUES('rebuild')", [])?
         assert sql.scalar<i64>(
-            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            "SELECT count(*) FROM documents_fts WHERE documents_fts MATCH ?",
             [sql.text("canopy")],
         )? == 0i64
         assert sql.scalar<i64>(
-            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            "SELECT count(*) FROM documents_fts WHERE documents_fts MATCH ?",
             [sql.text("soil")],
         )? == 1i64
     }
