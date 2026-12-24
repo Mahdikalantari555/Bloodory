@@ -36,7 +36,7 @@ Exit criteria:
 
 ## 3. Phase 1 — Canonical memory store
 
-**Status: IN PROGRESS (2026-12-24).**
+**Status: COMPLETE (2026-12-24).**
 
 **Goal:** reliable records, scopes, provenance and version history.
 
@@ -45,7 +45,7 @@ Exit criteria:
 - [x] Add agent, scope, explicit scope-access, memory, version, provenance and audit tables.
 - [x] Add relational constraints and lookup indexes.
 - [x] Add migration idempotency, checksum-drift and rollback tests.
-- [ ] Verify all G1 tests and finish checks on GitHub Actions.
+- [x] Verify all G1 tests and finish checks on GitHub Actions.
 
 ### G1b — Domain and application operations
 - [x] Define typed memory/scope/status values and input validation.
@@ -53,15 +53,15 @@ Exit criteria:
 - [x] Implement remember/get/list with authorization checks before content reads.
 - [x] Implement immutable update with expected-version concurrency.
 - [x] Persist provenance and audit events atomically.
-- [ ] Add file-backed reopen and cross-scope negative tests beyond in-memory coverage.
+- [x] Add file-backed close/reopen persistence and cross-scope negative tests.
 
 ### G1c — Data portability and G1 exit
-- [ ] Define deterministic export format and schema-version envelope.
-- [ ] Implement export/import round-trip with validation.
-- [ ] Test migrations from every supported prior schema.
-- [ ] Run full suite, `blood check`, `blood lint` and binary build.
+- [x] Define deterministic JSON export format with a schema-version envelope.
+- [x] Implement export/import round-trip with validation, size bounds and atomic writes.
+- [x] Test migration from an empty database; no earlier released schema exists, so prior-version migration is not applicable to v1.
+- [x] Run full suite, `blood check`, `blood lint` and binary build.
 
-**G1 exit criteria:** transaction atomicity; monotonic immutable versions; stale-write conflict; default-deny scope isolation; empty/prior migration coverage; export/import round-trip equivalence. G1 is not complete until all criteria pass.
+**G1 exit criteria: PASS.** Transaction atomicity, monotonic immutable versions, stale-write conflict, default-deny scope isolation, empty-database migration, file-backed reopen, deterministic export/import round-trip and full CI gates are verified. No prior schema was released before v1.
 
 
 Tasks:
@@ -166,7 +166,7 @@ Exit criteria:
 - provenance and audit rows are atomic with memory writes;
 - export/import round-trip preserves canonical values.
 
-The final G1 suite also covers file-backed close/reopen, foreign-key enforcement, malformed metadata, invalid temporal intervals and maximum payload limits.
+The final G1 suite also covers file-backed close/reopen, foreign-key enforcement, malformed metadata, invalid temporal intervals, malformed import rejection and bounded portable payloads. CI run #62 on the G1 branch passed: 15 tests executed, 0 failed, 0 refused; `blood check`, `blood lint` and binary build passed.
 
 
 ### Unit tests
