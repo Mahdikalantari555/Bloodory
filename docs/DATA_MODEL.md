@@ -84,10 +84,10 @@ CREATE TABLE memories (
     status IN ('active','superseded','archived','expired','pending_review')
   ),
   content TEXT NOT NULL,
-  summary TEXT,
+  summary TEXT CHECK (summary IS NULL OR length(summary) <= 16384),
   current_version INTEGER NOT NULL,
-  confidence REAL,
-  importance REAL,
+  confidence REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+  importance REAL CHECK (importance IS NULL OR (importance >= 0 AND importance <= 1)),
   valid_from_ms INTEGER,
   valid_to_ms INTEGER,
   observed_at_ms INTEGER,
@@ -108,12 +108,12 @@ CREATE INDEX memories_expiry
 CREATE TABLE memory_versions (
   memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
   version INTEGER NOT NULL,
-  content TEXT NOT NULL,
-  summary TEXT,
-  metadata_json TEXT NOT NULL,
+  content TEXT NOT NULL CHECK (length(content) BETWEEN 1 AND 1000000),
+  summary TEXT CHECK (summary IS NULL OR length(summary) <= 16384),
+  metadata_json TEXT NOT NULL CHECK (length(metadata_json) <= 65536),
   recorded_at_ms INTEGER NOT NULL,
   recorded_by_agent_id TEXT REFERENCES agents(agent_id),
-  change_reason TEXT,
+  change_reason TEXT CHECK (change_reason IS NULL OR length(change_reason) <= 2048),
   PRIMARY KEY(memory_id, version)
 );
 
@@ -121,14 +121,14 @@ CREATE TABLE provenance (
   provenance_id TEXT PRIMARY KEY,
   memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
   memory_version INTEGER NOT NULL,
-  source_kind TEXT NOT NULL,
-  source_ref TEXT,
-  source_label TEXT,
+  source_kind TEXT NOT NULL CHECK (length(source_kind) BETWEEN 1 AND 64),
+  source_ref TEXT CHECK (source_ref IS NULL OR length(source_ref) <= 4096),
+  source_label TEXT CHECK (source_label IS NULL OR length(source_label) <= 512),
   source_timestamp_ms INTEGER,
   extraction_method TEXT,
   provider_name TEXT,
   provider_model TEXT,
-  metadata_json TEXT NOT NULL,
+  metadata_json TEXT NOT NULL CHECK (length(metadata_json) <= 65536),
   created_at_ms INTEGER NOT NULL,
   FOREIGN KEY(memory_id, memory_version)
     REFERENCES memory_versions(memory_id, version) ON DELETE CASCADE
@@ -304,7 +304,7 @@ The first G1 migration is implemented in `src/schema.blood` and uses Blood's bui
 
 Schema v1 currently creates `agents`, `scopes`, `scope_access`, `memories`, `memory_versions`, `provenance` and `audit_events`. It includes foreign keys, type/status constraints, temporal interval checks and lookup indexes. Relation, conflict, index-job and embedding tables remain in the conceptual target schema and will be introduced with their implementing roadmap phases.
 
-Scope authorization is explicit per scope. The scope creator receives read/write/admin grants. Grant changes require an administrator. Parent-child relationships do not implicitly inherit access. Local agent IDs are logical identities, not authentication credentials.
+Scope authorization is explicit per scope. The scope creator receives read/write/admin grants. Grant changes require an active administrator. The scope owner retains read/write/admin access and cannot be downgraded through the grant API. Parent-child relationships do not implicitly inherit access. Local agent IDs are logical identities, not authentication credentials.
 
 Implemented API surface:
 - `src/store.blood`: agent registration, scope creation, explicit read/write grants, remember/get/list/update, immutable version reads, provenance and content-free audit events;
