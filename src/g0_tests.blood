@@ -42,7 +42,7 @@ test "G0: in-memory SQLite parameterized CRUD and transaction rollback" {
 
         let rolled_back: bool = try {
             sql.tx_write(|mut tx: sql.Tx| -> () {
-                let _ = tx.exec(sql"INSERT INTO notes(id, body) VALUES(\${2i64}, \${"temporary"})")?
+                let _ = tx.exec(sql"INSERT INTO notes(id, body) VALUES(${2i64}, ${"temporary"})")?
                 fail sql.Error.Internal
             })?
             false

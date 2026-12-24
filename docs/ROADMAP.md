@@ -9,7 +9,7 @@ The product ambition is broad, but the first release must remain a small, reliab
 
 ## 2. Phase 0 — Blood feasibility spike
 
-**Status (2026-12-24):** Spike package and tests authored. First CI attempt verified the cached 0.0.22 toolchain but stopped at missing transitive capability grants before runtime checks; see [G0_FEASIBILITY.md](G0_FEASIBILITY.md). See [G0_FEASIBILITY.md](G0_FEASIBILITY.md) for source findings and the verification ledger.
+**Status (2026-12-24):** Spike package and tests authored. CI verified the cached 0.0.22 toolchain and generated a pinned four-dependency lockfile. A subsequent parser failure in one test was corrected; runtime checks remain pending. See [G0_FEASIBILITY.md](G0_FEASIBILITY.md). See [G0_FEASIBILITY.md](G0_FEASIBILITY.md) for source findings and the verification ledger.
 
 **Goal:** prove that the selected Blood toolchain can support a minimal local application before designing around unstable APIs.
 
