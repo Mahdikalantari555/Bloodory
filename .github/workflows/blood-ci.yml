@@ -1,0 +1,122 @@
+name: Blood CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**/*.blood"
+      - "package.blood"
+      - "workspace.blood"
+      - "package.lock"
+      - ".github/workflows/blood-ci.yml"
+      - ".agents/skills/**"
+  pull_request:
+    paths:
+      - "**/*.blood"
+      - "package.blood"
+      - "workspace.blood"
+      - "package.lock"
+      - ".github/workflows/blood-ci.yml"
+      - ".agents/skills/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.22"
+  BLOOD_CC: clang
+
+jobs:
+  blood:
+    name: Blood toolchain and project checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang
+          clang --version
+
+      - name: Restore Blood toolchain cache
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-cache-v1
+
+      - name: Install pinned Blood toolchain (cache miss)
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh \
+            --output /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version "$BLOOD_VERSION"
+
+      - name: Verify cached or installed toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$HOME/.blood/bin/blood"
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood --version
+          test -s "$HOME/.blood/default/std-store/sysroot.k2" || {
+            echo "::error::Blood standard library store missing from cached toolchain"
+            exit 1
+          }
+
+      - name: Run Blood checks and preserve diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.blood/bin:$PATH"
+          mkdir -p artifacts
+          LOG="$GITHUB_WORKSPACE/artifacts/blood-ci.log"
+          {
+            echo "Bloodory CI diagnostic log"
+            echo "Commit: $GITHUB_SHA"
+            echo "Runner: $RUNNER_OS / $RUNNER_ARCH"
+            echo "Blood version:"
+            blood --version
+            echo
+            echo "Clang version:"
+            clang --version
+            echo
+            if [[ -f package.blood || -f workspace.blood ]]; then
+              echo "=== blood test ==="
+              blood test
+              echo
+              echo "=== blood check ==="
+              blood check
+              echo
+              echo "=== blood lint ==="
+              blood lint
+              echo
+              if [[ -f src/main.blood ]]; then
+                echo "=== blood build ==="
+                blood build src/main.blood
+              fi
+            else
+              echo "No Blood package/workspace manifest yet; toolchain bootstrap verified."
+              echo "Project checks will activate when package.blood or workspace.blood is committed."
+            fi
+          } 2>&1 | tee "$LOG"
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-ci-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
