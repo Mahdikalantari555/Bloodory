@@ -388,7 +388,7 @@ pub fn get_memory_version(actor_agent_id: str, memory_id: str, version: i64) -> 
     fails { sql.Error }
 {
     if version < 1i64 { return Option<MemoryVersion>.None }
-    sql.tx(|tx: sql.Tx| {
+    sql.tx(|mut tx: sql.Tx| {
         tx.query_opt<MemoryVersion>(sql"
             SELECT v.memory_id, v.version, v.content, v.summary, v.metadata_json,
                    v.recorded_at_ms, v.recorded_by_agent_id, v.change_reason
