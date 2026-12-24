@@ -160,7 +160,7 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
             WHERE scope_id = $scope_id AND deleted_at_ms IS NULL
             ORDER BY memory_id ASC
         ")?;
-        let exported: Vec<PortableMemory> = Vec.from_fn(records.len(), |i| -> PortableMemory fails { sql.Error } {
+        let exported: Vec<PortableMemory> = Vec.from_fn(records.len(), |i| {
             portable_memory(mut tx, records[i].clone())?
         })?;
         let payload = std.json.encode(ExportEnvelope {
