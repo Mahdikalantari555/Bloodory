@@ -27,7 +27,7 @@ priv fn validate_provenance(p: ProvenanceInput) fails { StoreError } {
     if p.metadata_json.len() > 65536u64 {
         fail StoreError.InvalidArgument
     }
-    let _ = try std.json.format_pretty(p.metadata_json) catch { _ => fail StoreError.InvalidArgument }
+    let _ = try std.json.decode<std.json.Value>(p.metadata_json) catch { _ => fail StoreError.InvalidArgument }
 }
 
 priv fn validate_draft(d: MemoryDraft) fails { StoreError } {
@@ -52,7 +52,7 @@ priv fn validate_draft(d: MemoryDraft) fails { StoreError } {
     if d.importance is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
         fail StoreError.InvalidArgument
     }
-    let _ = try std.json.format_pretty(d.metadata_json) catch { _ => fail StoreError.InvalidArgument }
+    let _ = try std.json.decode<std.json.Value>(d.metadata_json) catch { _ => fail StoreError.InvalidArgument }
     validate_provenance(d.provenance)?
 }
 
@@ -69,7 +69,7 @@ priv fn validate_update(u: MemoryUpdate) fails { StoreError } {
     if u.metadata_json.len() > 65536u64 {
         fail StoreError.InvalidArgument
     }
-    let _ = try std.json.format_pretty(u.metadata_json) catch { _ => fail StoreError.InvalidArgument }
+    let _ = try std.json.decode<std.json.Value>(u.metadata_json) catch { _ => fail StoreError.InvalidArgument }
     validate_provenance(u.provenance)?
 }
 
@@ -268,7 +268,7 @@ pub fn get_memory(actor_agent_id: str, memory_id: str) -> Option<MemoryRecord>
             JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
             JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
             WHERE m.memory_id = $memory_id AND m.deleted_at_ms IS NULL
-        ")
+        ")? 
     })?
 }
 
@@ -294,7 +294,7 @@ pub fn list_memories(actor_agent_id: str, scope_id: str, limit: u64) -> Vec<Memo
             WHERE scope_id = $scope_id AND deleted_at_ms IS NULL
             ORDER BY created_at_ms DESC, memory_id ASC
             LIMIT $limit
-        ")
+        ")? 
     })?
 }
 
@@ -397,6 +397,6 @@ pub fn get_memory_version(actor_agent_id: str, memory_id: str, version: i64) -> 
             JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
             JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
             WHERE v.memory_id = $memory_id AND v.version = $version AND m.deleted_at_ms IS NULL
-        ")
+        ")? 
     })?
 }
