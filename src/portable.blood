@@ -39,11 +39,10 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
         fail StoreError.InvalidArgument
     }
     for i in 0..memory.versions.len() {
-        let version = memory.versions[i]
-        if version.version != i as i64 + 1i64
-            || version.content.trim().is_empty()
-            || version.content.len() > 1000000u64
-            || version.metadata_json.len() > 65536u64
+        if memory.versions[i].version != i as i64 + 1i64
+            || memory.versions[i].content.trim().is_empty()
+            || memory.versions[i].content.len() > 1000000u64
+            || memory.versions[i].metadata_json.len() > 65536u64
         {
             fail StoreError.InvalidArgument
         }
@@ -51,8 +50,10 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
             std.json.Bad { .. } => fail StoreError.InvalidArgument,
         }
     }
-    let latest = memory.versions[memory.versions.len() - 1u64]
-    if latest.content != memory.content || latest.summary != memory.summary {
+    let latest_index = memory.versions.len() - 1u64
+    if memory.versions[latest_index].content != memory.content
+        || memory.versions[latest_index].summary != memory.summary
+    {
         fail StoreError.InvalidArgument
     }
     for p in memory.provenance {
@@ -99,11 +100,12 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
         ")?;
         let exported: Vec<PortableMemory> = []
         for record in records {
+            let record_id = record.memory_id.clone()
             let version_rows = tx.query_as<MemoryVersion>(sql"
                 SELECT memory_id, version, content, summary, metadata_json,
                        recorded_at_ms, recorded_by_agent_id, change_reason
                 FROM memory_versions
-                WHERE memory_id = ${record.memory_id}
+                WHERE memory_id = $record_id
                 ORDER BY version ASC
             ")?;
             let versions: Vec<PortableVersion> = []
@@ -161,7 +163,7 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
         std.json.encode(ExportEnvelope {
             format: "bloodory.scope-export",
             schema_version: 1i64,
-            source_scope_id: scope_id,
+            source_scope_id: scope_id.clone(),
             memories: exported,
         })
     })?
