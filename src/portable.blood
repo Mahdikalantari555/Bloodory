@@ -98,7 +98,7 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
             WHERE scope_id = $scope_id AND deleted_at_ms IS NULL
             ORDER BY memory_id ASC
         ")?;
-        let mut exported: Vec<PortableMemory> = []
+        let exported: Vec<PortableMemory> = []
         for record in records {
             let record_id = record.memory_id.clone()
             let version_rows = tx.query_as<MemoryVersion>(sql"
@@ -108,7 +108,7 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
                 WHERE memory_id = $record_id
                 ORDER BY version ASC
             ")?;
-            let mut versions: Vec<PortableVersion> = []
+            let versions: Vec<PortableVersion> = []
             for v in version_rows {
                 versions.push(PortableVersion {
                     version: v.version,
@@ -127,7 +127,7 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
                 WHERE memory_id = $record_id
                 ORDER BY memory_version ASC, provenance_id ASC
             ")?;
-            let mut provenance: Vec<PortableProvenance> = []
+            let provenance: Vec<PortableProvenance> = []
             for p in provenance_rows {
                 provenance.push(PortableProvenance {
                     memory_version: p.memory_version,
@@ -202,7 +202,7 @@ pub fn import_scope(actor_agent_id: str, target_scope_id: str, payload: str) -> 
         ")?;
         if allowed.is_none() { fail StoreError.PermissionDenied }
 
-        let mut imported: u64 = 0u64
+        let imported: u64 = 0u64
         for memory in envelope.memories {
             let memory_id = new_id()?
             let event_id = new_id()?
