@@ -1,0 +1,136 @@
+namespace bloodory
+
+@derive(std.Json, std.Eq)
+priv struct JsonProbe {
+    value: i64,
+    label: str,
+}
+
+priv struct RpcProbe {
+    calls: u64,
+}
+
+impl jsonrpc.Handler for RpcProbe {
+    fn call(mut h: Self, req: jsonrpc.RequestView, mut out: jsonrpc.ResultWriter) fails { jsonrpc.RpcError } {
+        if req.method_eq("ping") {
+            h.calls += 1u64
+            out.str("pong")
+            return
+        }
+        fail jsonrpc.RpcError.method_not_found()
+    }
+
+    fn notify(mut h: Self, req: jsonrpc.RequestView) {
+        if req.method_eq("ping") {
+            h.calls += 1u64
+        }
+    }
+}
+
+test "G0: in-memory SQLite parameterized CRUD and transaction rollback" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
+        let inserted = sql.exec(
+            "INSERT INTO notes(id, body) VALUES(?, ?)",
+            [sql.int(1i64), sql.text("first note")],
+        )?
+        assert inserted == 1i64
+        assert sql.scalar<str>(
+            "SELECT body FROM notes WHERE id = ?",
+            [sql.int(1i64)],
+        )? == "first note"
+
+        let rolled_back: bool = try {
+            sql.tx_write(|mut tx: sql.Tx| -> () {
+                let _ = tx.exec(sql"INSERT INTO notes(id, body) VALUES(\${2i64}, \${"temporary"})")?
+                fail sql.Error.Internal
+            })?
+            false
+        } catch {
+            sql.Error.Internal => true,
+            _ => false,
+        }
+        assert rolled_back
+        assert sql.scalar<i64>("SELECT count(*) FROM notes", [])? == 1i64
+    }
+}
+
+test "G0: FTS5 create, index, query, delete, and rebuild" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE VIRTUAL TABLE documents USING fts5(body)")?
+        let _ = sql.exec(
+            "INSERT INTO documents(body) VALUES(?), (?)",
+            [sql.text("alpha canopy water"), sql.text("beta soil moisture")],
+        )?
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            [sql.text("canopy")],
+        )? == 1i64
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            [sql.text("soil")],
+        )? == 1i64
+
+        let _ = sql.exec("DELETE FROM documents WHERE rowid = ?", [sql.int(1i64)])?
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            [sql.text("canopy")],
+        )? == 0i64
+
+        let _ = sql.exec("INSERT INTO documents(documents) VALUES('rebuild')", [])?
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            [sql.text("canopy")],
+        )? == 0i64
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM documents WHERE documents MATCH ?",
+            [sql.text("soil")],
+        )? == 1i64
+    }
+}
+
+test "G0: file-backed SQLite survives close and reopen with WAL" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let dir = std.r#test.TempDir.with_prefix("bloodory-g0")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db_path = std.path.join(std.r#test.TempDir.path(dir), "bloodory.db")
+
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            sql.exec_script("CREATE TABLE durable(id INTEGER PRIMARY KEY, value TEXT NOT NULL)")?
+            let _ = sql.exec(
+                "INSERT INTO durable(id, value) VALUES(?, ?)",
+                [sql.int(7i64), sql.text("survives reopen")],
+            )?
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2i64
+            let _ = sql.sqlite.Sqlite.wal_checkpoint()?
+        }
+
+        provide { sql.sqlite.Open(db_path, readers: 2u64) } {
+            assert sql.scalar<str>(
+                "SELECT value FROM durable WHERE id = ?",
+                [sql.int(7i64)],
+            )? == "survives reopen"
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            let _ = sql.sqlite.Sqlite.wal_checkpoint()?
+        }
+    }
+}
+
+test "G0: std.json round-trip and JSON-RPC request dispatch" {
+    let original = JsonProbe { value: 42i64, label: "bloodory" }
+    let encoded = std.json.encode<JsonProbe>(original)
+    let decoded = std.json.decode<JsonProbe>(encoded)?
+    assert decoded == original
+
+    let server: jsonrpc.Server<RpcProbe> = jsonrpc.Server.new<RpcProbe>(RpcProbe { calls: 0u64 })
+    let raw: str = server.handle_str("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}") ?? ""
+    let response: jsonrpc.Response = jsonrpc.parse_response(raw)?
+    assert response.decode_result<str>()? == "pong"
+    assert response.id == jsonrpc.Id.int(1i64)
+
+    let bad: str = server.handle_str("{\"jsonrpc\":\"2.0\",\"method\":\"missing\",\"id\":2}") ?? ""
+    let error_response: jsonrpc.Response = jsonrpc.parse_response(bad)?
+    assert error_response.is_err()
+}

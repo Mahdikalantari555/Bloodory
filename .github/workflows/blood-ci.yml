@@ -104,6 +104,14 @@ jobs:
             clang --version
             echo
             if [[ -f package.blood || -f workspace.blood ]]; then
+              echo "=== blood pkg lock ==="
+              blood pkg lock
+              echo
+              if [[ -f package.lock ]]; then
+                echo "=== generated package.lock ==="
+                cat package.lock
+                cp package.lock artifacts/package.lock
+              fi
               echo "=== blood test ==="
               blood test
               echo
@@ -113,15 +121,16 @@ jobs:
               echo "=== blood lint ==="
               blood lint
               echo
-              if [[ -f src/main.blood ]]; then
+              if [[ -f package.blood ]]; then
                 echo "=== blood build ==="
-                blood build src/main.blood
+                blood build bloodory.main -o artifacts/bloodory-g0
               fi
             else
               echo "No Blood package/workspace manifest yet; toolchain bootstrap verified."
               echo "Project checks will activate when package.blood or workspace.blood is committed."
             fi
           } 2>&1 | tee "$LOG"
+          mkdir -p .blood/store .blood/store-main
 
       - name: Upload diagnostics
         if: always()

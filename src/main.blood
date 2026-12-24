@@ -1,0 +1,6 @@
+namespace bloodory
+
+/// Minimal executable proving the pinned Blood package can build a binary.
+pub fn main() -> u8 {
+    0
+}
