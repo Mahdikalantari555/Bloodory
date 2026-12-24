@@ -31,7 +31,9 @@ Do not silently expand scope. MVP memory classes are episodic, semantic, procedu
 
 - Use the exact version pinned by the repository and CI. The current bootstrap baseline is Blood `0.0.22`; do not upgrade it casually.
 - CI installs the official release through the official installer, which verifies the release SHA-256 manifest.
-- The GitHub Actions cache stores `~/.blood`, keyed by OS, architecture, and exact Blood version. Do not use a floating cache key for compiler artifacts.
+- GitHub Actions caches `~/.blood` (compiler plus matching `std-store`) by OS, architecture, and exact Blood version.
+- GitHub Actions separately caches the repository's `.blood/store` and `.blood/store-main` analysis/test stores. Its key includes the Blood version and hashes of manifests, lockfile, and Blood sources; a version-scoped restore prefix allows reuse after source edits.
+- Do not use a floating cache key for compiler artifacts, and never mix a compiler binary independently from its standard library.
 - Keep the compiler and its matching `std-store` together. Never cache or mix a compiler binary independently from its standard library.
 - Use Clang 16+ on Linux; set `BLOOD_CC` explicitly when needed.
 - Prefer the repository's CI workflow for reproducible toolchain setup and diagnostics.

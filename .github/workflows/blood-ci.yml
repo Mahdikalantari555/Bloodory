@@ -53,6 +53,17 @@ jobs:
           path: ~/.blood
           key: blood-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-cache-v1
 
+      - name: Restore Blood project analysis cache
+        id: blood-store-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .blood/store
+            .blood/store-main
+          key: blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-${{ hashFiles('package.blood', 'workspace.blood', 'package.lock', '**/*.blood') }}
+          restore-keys: |
+            blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-
+
       - name: Install pinned Blood toolchain (cache miss)
         if: steps.blood-cache.outputs.cache-hit != 'true'
         shell: bash
