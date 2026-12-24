@@ -280,3 +280,30 @@ test "G1: administration is audited and owner admin cannot be downgraded" {
         assert disabled_admin_denied
     }
 }
+
+test "G1: file-backed canonical memory survives close and reopen" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("bloodory-g1-reopen")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db_path = std.path.join(std.r#test.TempDir.path(dir), "bloodory.db")
+        let agent_id: str = ""
+        let memory_id: str = ""
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            migrate()?
+            let agent = register_agent("persistent-agent")?
+            let scope = create_scope(agent.agent_id, .User, "persistent-user", Option<str>.None, Option<i64>.None)?
+            let receipt = remember(agent.agent_id, test_draft(scope.scope_id, "survives reopen"))?
+            agent_id = agent.agent_id
+            memory_id = receipt.memory_id
+        }
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            assert schema_version()? == 1i64
+            let restored = get_memory(agent_id, memory_id)?
+            let .Some(memory) = restored else { fail StoreError.NotFound }
+            assert memory.content == "survives reopen"
+            assert memory.current_version == 1i64
+            assert sql.scalar<i64>("SELECT count(*) FROM memory_versions WHERE memory_id = ?", [sql.text(memory_id)])? == 1i64
+            assert sql.scalar<i64>("SELECT count(*) FROM provenance WHERE memory_id = ?", [sql.text(memory_id)])? == 1i64
+        }
+    }
+}
