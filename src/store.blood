@@ -84,7 +84,7 @@ pub fn register_agent(display_name: str) -> Agent
     let event_id = new_id()?
     let operation_id = new_id()?
     sql.tx_write(|mut tx: sql.Tx| -> Agent {
-        tx.returning_one<Agent>(sql"
+        let agent = tx.returning_one<Agent>(sql"
             INSERT INTO agents(agent_id, display_name, created_at_ms)
             VALUES($id, $display_name, $created)
             RETURNING agent_id, display_name, created_at_ms, disabled_at_ms
