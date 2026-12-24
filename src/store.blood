@@ -106,7 +106,7 @@ pub fn create_scope(
     let id = new_id()?
     let created = now_ms()
     let kind_value = kind.db_value()
-    sql.tx_write(|mut tx: sql.Tx| -> Scope {
+    sql.tx_write(|mut tx: sql.Tx| {
         let actor = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM agents WHERE agent_id = $actor_agent_id AND disabled_at_ms IS NULL
         ")?;
@@ -149,7 +149,7 @@ pub fn grant_scope_access(
 {
     if can_write && !can_read { fail StoreError.InvalidArgument }
     let granted = now_ms()
-    sql.tx_write(|mut tx: sql.Tx| -> () {
+    sql.tx_write(|mut tx: sql.Tx| {
         let admin = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scope_access
             WHERE scope_id = $scope_id AND agent_id = $actor_agent_id AND can_admin = 1
@@ -206,7 +206,7 @@ pub fn remember(actor_agent_id: str, draft: MemoryDraft) -> MemoryReceipt
     let provider_name = p.provider_name
     let provider_model = p.provider_model
     let provenance_metadata = p.metadata_json
-    sql.tx_write(|mut tx: sql.Tx| -> MemoryReceipt {
+    sql.tx_write(|mut tx: sql.Tx| {
         let allowed = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scope_access a
             JOIN agents g ON g.agent_id = a.agent_id
@@ -258,7 +258,7 @@ pub fn get_memory(actor_agent_id: str, memory_id: str) -> Option<MemoryRecord>
     needs { sql.Db }
     fails { sql.Error }
 {
-    sql.tx(|tx: sql.Tx| -> Option<MemoryRecord> {
+    sql.tx(|tx: sql.Tx| {
         tx.query_opt<MemoryRecord>(sql"
             SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
                    m.content, m.summary, m.current_version, m.confidence, m.importance,
@@ -278,7 +278,7 @@ pub fn list_memories(actor_agent_id: str, scope_id: str, limit: u64) -> Vec<Memo
     fails { sql.Error, StoreError }
 {
     if limit == 0u64 || limit > 1000u64 { fail StoreError.InvalidArgument }
-    sql.tx(|tx: sql.Tx| -> Vec<MemoryRecord> {
+    sql.tx(|tx: sql.Tx| {
         let allowed = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scope_access a
             JOIN agents g ON g.agent_id = a.agent_id
@@ -330,7 +330,7 @@ pub fn update_memory(
     let provider_name = p.provider_name
     let provider_model = p.provider_model
     let provenance_metadata = p.metadata_json
-    sql.tx_write(|mut tx: sql.Tx| -> MemoryReceipt {
+    sql.tx_write(|mut tx: sql.Tx| {
         let current = tx.query_opt<MemoryRecord>(sql"
             SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
                    m.content, m.summary, m.current_version, m.confidence, m.importance,
@@ -388,7 +388,7 @@ pub fn get_memory_version(actor_agent_id: str, memory_id: str, version: i64) -> 
     fails { sql.Error }
 {
     if version < 1i64 { return Option<MemoryVersion>.None }
-    sql.tx(|tx: sql.Tx| -> Option<MemoryVersion> {
+    sql.tx(|tx: sql.Tx| {
         tx.query_opt<MemoryVersion>(sql"
             SELECT v.memory_id, v.version, v.content, v.summary, v.metadata_json,
                    v.recorded_at_ms, v.recorded_by_agent_id, v.change_reason
