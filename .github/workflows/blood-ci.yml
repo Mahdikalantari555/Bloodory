@@ -126,7 +126,7 @@ jobs:
               echo
               if [[ -f package.blood ]]; then
                 echo "=== blood build ==="
-                blood build bloodory.main -o artifacts/bloodory-g0
+                blood build bloodory.main -o artifacts/bloodory-g1
               fi
             else
               echo "No Blood package/workspace manifest yet; toolchain bootstrap verified."
