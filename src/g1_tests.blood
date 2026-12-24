@@ -247,3 +247,36 @@ test "G1: invalid temporal interval and malformed metadata are rejected" {
         assert sql.scalar<i64>("SELECT count(*) FROM memories", [])? == 0i64
     }
 }
+
+test "G1: administration is audited and owner admin cannot be downgraded" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        migrate()?
+        let owner = register_agent("owner")?
+        let other = register_agent("other")?
+        let scope = create_scope(owner.agent_id, .Project, "audited", Option<str>.None, Option<i64>.None)?
+        grant_scope_access(owner.agent_id, scope.scope_id, other.agent_id, true, false)?
+        grant_scope_access(owner.agent_id, scope.scope_id, owner.agent_id, false, false)?
+        let owner_admin = sql.scalar<i64>(
+            "SELECT can_admin FROM scope_access WHERE scope_id = ? AND agent_id = ?",
+            [sql.text(scope.scope_id), sql.text(owner.agent_id)],
+        )?
+        assert owner_admin == 1i64
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM audit_events WHERE event_type IN ('agent.register','scope.create','scope.access_grant')",
+            [],
+        )? == 5i64
+
+        sql.exec(
+            "UPDATE agents SET disabled_at_ms = 1 WHERE agent_id = ?",
+            [sql.text(owner.agent_id)],
+        )?
+        let disabled_admin_denied: bool = try {
+            grant_scope_access(owner.agent_id, scope.scope_id, other.agent_id, true, true)?
+            false
+        } catch {
+            StoreError.PermissionDenied => true,
+            err => fail err,
+        }
+        assert disabled_admin_denied
+    }
+}
