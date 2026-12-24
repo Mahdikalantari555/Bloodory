@@ -163,6 +163,32 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
         ")?;
         if allowed.is_none() { fail StoreError.PermissionDenied }
 
+        let estimated_bytes = tx.scalar<i64>(sql"
+            SELECT COALESCE(SUM(
+                length(CAST(m.content AS BLOB)) + COALESCE(length(CAST(m.summary AS BLOB)), 0)
+                + COALESCE((
+                    SELECT SUM(
+                        length(CAST(v.content AS BLOB)) + COALESCE(length(CAST(v.summary AS BLOB)), 0)
+                        + length(CAST(v.metadata_json AS BLOB))
+                        + COALESCE(length(CAST(v.change_reason AS BLOB)), 0)
+                    ) FROM memory_versions v WHERE v.memory_id = m.memory_id
+                ), 0)
+                + COALESCE((
+                    SELECT SUM(
+                        length(CAST(p.source_kind AS BLOB)) + COALESCE(length(CAST(p.source_ref AS BLOB)), 0)
+                        + COALESCE(length(CAST(p.source_label AS BLOB)), 0)
+                        + COALESCE(length(CAST(p.extraction_method AS BLOB)), 0)
+                        + COALESCE(length(CAST(p.provider_name AS BLOB)), 0)
+                        + COALESCE(length(CAST(p.provider_model AS BLOB)), 0)
+                        + length(CAST(p.metadata_json AS BLOB))
+                    ) FROM provenance p WHERE p.memory_id = m.memory_id
+                ), 0)
+            ), 0)
+            FROM memories m
+            WHERE m.scope_id = $scope_id AND m.deleted_at_ms IS NULL
+        ")?;
+        if estimated_bytes > 16777216i64 { fail StoreError.InvalidArgument }
+
         let records = tx.query_as<MemoryRecord>(sql"
             SELECT memory_id, scope_id, created_by_agent_id, memory_type, status, content, summary,
                    current_version, confidence, importance, valid_from_ms, valid_to_ms, observed_at_ms,
