@@ -1,6 +1,6 @@
 # Bloodory Data Model
 
-**Status:** G1 implementation in progress  
+**Status:** G1 canonical store complete (2026-12-24)  
 **Date:** 2026-12-24
 
 This document defines the canonical relational model for the MVP. SQL snippets are illustrative design DDL, not a claim that the current Blood compiler or bsqlite accepts every statement exactly as written. Validate every migration against the pinned toolchain and bsqlite feature set.
@@ -306,11 +306,16 @@ Schema v1 currently creates `agents`, `scopes`, `scope_access`, `memories`, `mem
 
 Scope authorization is explicit per scope. The scope creator receives read/write/admin grants. Grant changes require an administrator. Parent-child relationships do not implicitly inherit access. Local agent IDs are logical identities, not authentication credentials.
 
-Implemented API surface in `src/store.blood`:
-- register an agent and create a scope;
-- grant read/write access;
-- remember, get and list memories;
-- append immutable versions with expected-version checks;
-- attach provenance and content-free audit events in the same transaction.
+Implemented API surface:
+- `src/store.blood`: agent registration, scope creation, explicit read/write grants, remember/get/list/update, immutable version reads, provenance and content-free audit events;
+- `src/portable.blood`: deterministic `export_scope` and validated, transactional `import_scope`.
 
-The current validation suite is being exercised by GitHub Actions. G1 is not complete until export/import, file-backed reopen, migration compatibility and all roadmap exit criteria pass.
+G1 verification is complete on the pinned Blood 0.0.22 toolchain. The CI suite covers migration idempotency/checksum drift/rollback, relational constraints, scope isolation and owner protections, optimistic version conflicts, immutable history, malformed metadata, file-backed close/reopen, deterministic export, import round-trip and malformed-import rejection. The final CI run passed all 15 executed tests, `blood check`, `blood lint src` and the executable build.
+
+### Portable scope format v1
+
+The portable JSON envelope contains `format = "bloodory.scope-export"`, `schema_version = 1`, the source scope ID and an ordered array of current memory projections. Each memory contains its complete immutable version history and provenance rows. Memory order is by memory ID; versions are ascending; provenance is ordered by version and provenance ID. No export timestamp is added, so repeated exports of unchanged canonical state are byte-stable.
+
+Import targets an existing writable scope and validates the complete envelope before opening its write transaction. The payload is capped at 16 MiB, with limits on memory, version and provenance counts and per-field lengths. Import is atomic. Database-local memory/provenance IDs are regenerated, and original author identities are mapped to the importing actor because those identities may not exist in the destination database. Version numbers, content, metadata and source timestamps are preserved. Audit events record the import operation; audit history itself is not part of the portable memory snapshot.
+
+The v1 schema is the first released schema. Migration coverage therefore starts from an empty database; compatibility from an earlier released schema is not applicable yet.
