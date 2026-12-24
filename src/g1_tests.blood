@@ -307,3 +307,36 @@ test "G1: file-backed canonical memory survives close and reopen" {
         }
     }
 }
+
+test "G1: deterministic export and validated import preserve version and provenance history" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        migrate()?
+        let agent = register_agent("portable-agent")?
+        let source = create_scope(agent.agent_id, .Project, "source", Option<str>.None, Option<i64>.None)?
+        let initial = remember(agent.agent_id, test_draft(source.scope_id, "portable v1"))?
+        let update = MemoryUpdate {
+            content: "portable v2",
+            summary: Option<str>.Some { value: "latest" },
+            metadata_json: "{\"revision\":2}",
+            change_reason: Option<str>.Some { value: "roundtrip fixture" },
+            provenance: test_provenance("portable update"),
+        }
+        let _ = update_memory(agent.agent_id, initial.memory_id, 1i64, update)?
+        let payload = export_scope(agent.agent_id, source.scope_id)?
+        assert payload == export_scope(agent.agent_id, source.scope_id)?
+
+        let target = create_scope(agent.agent_id, .Project, "target", Option<str>.None, Option<i64>.None)?
+        assert import_scope(agent.agent_id, target.scope_id, payload)? == 1u64
+        let imported = list_memories(agent.agent_id, target.scope_id, 10u64)?
+        assert imported.len() == 1u64
+        assert imported[0].content == "portable v2"
+        assert imported[0].current_version == 2i64
+        let imported_v1 = get_memory_version(agent.agent_id, imported[0].memory_id, 1i64)?
+        let .Some(v1) = imported_v1 else { fail StoreError.NotFound }
+        assert v1.content == "portable v1"
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM provenance WHERE memory_id = ?",
+            [sql.text(imported[0].memory_id)],
+        )? == 2i64
+    }
+}
