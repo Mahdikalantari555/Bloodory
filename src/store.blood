@@ -81,12 +81,19 @@ pub fn register_agent(display_name: str) -> Agent
     validate_name(display_name)?
     let id = new_id()?
     let created = now_ms()
+    let event_id = new_id()?
+    let operation_id = new_id()?
     sql.tx_write(|mut tx: sql.Tx| -> Agent {
         tx.returning_one<Agent>(sql"
             INSERT INTO agents(agent_id, display_name, created_at_ms)
             VALUES($id, $display_name, $created)
             RETURNING agent_id, display_name, created_at_ms, disabled_at_ms
-        ")?
+        ")?;
+        let _ = tx.exec(sql"
+            INSERT INTO audit_events(event_id, operation_id, actor_agent_id, scope_id, event_type, target_id, outcome, occurred_at_ms, metadata_json)
+            VALUES($event_id, $operation_id, $id, NULL, 'agent.register', $id, 'success', $created, '{}')
+        ")?;
+        agent
     })?
 }
 
@@ -105,6 +112,8 @@ pub fn create_scope(
     validate_name(display_name)?
     let id = new_id()?
     let created = now_ms()
+    let event_id = new_id()?
+    let operation_id = new_id()?
     let kind_value = kind.db_value()
     sql.tx_write(|mut tx: sql.Tx| {
         let actor = tx.scalar_opt<i64>(sql"
@@ -132,6 +141,10 @@ pub fn create_scope(
                 scope_id, agent_id, can_read, can_write, can_admin, granted_at_ms, granted_by_agent_id
             ) VALUES($id, $actor_agent_id, 1, 1, 1, $created, $actor_agent_id)
         ")?;
+        let _ = tx.exec(sql"
+            INSERT INTO audit_events(event_id, operation_id, actor_agent_id, scope_id, event_type, target_id, outcome, occurred_at_ms, metadata_json)
+            VALUES($event_id, $operation_id, $actor_agent_id, $id, 'scope.create', $id, 'success', $created, '{}')
+        ")?;
         scope
     })?
 }
@@ -144,15 +157,19 @@ pub fn grant_scope_access(
     can_read: bool,
     can_write: bool,
 ) -> ()
-    needs { sql.Db, std.sys.Clock }
-    fails { sql.Error, StoreError }
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+    fails { sql.Error, StoreError, std.os.Errno }
 {
     if can_write && !can_read { fail StoreError.InvalidArgument }
     let granted = now_ms()
+    let event_id = new_id()?
+    let operation_id = new_id()?
     sql.tx_write(|mut tx: sql.Tx| {
         let admin = tx.scalar_opt<i64>(sql"
-            SELECT 1 FROM scope_access
-            WHERE scope_id = $scope_id AND agent_id = $actor_agent_id AND can_admin = 1
+            SELECT 1 FROM scope_access a
+            JOIN agents g ON g.agent_id = a.agent_id
+            WHERE a.scope_id = $scope_id AND a.agent_id = $actor_agent_id
+              AND a.can_admin = 1 AND g.disabled_at_ms IS NULL
         ")?;
         if admin.is_none() { fail StoreError.PermissionDenied }
 
@@ -168,9 +185,16 @@ pub fn grant_scope_access(
             ON CONFLICT(scope_id, agent_id) DO UPDATE SET
                 can_read = excluded.can_read,
                 can_write = excluded.can_write,
-                can_admin = 0,
+                can_admin = CASE WHEN EXISTS(
+                    SELECT 1 FROM scopes s
+                    WHERE s.scope_id = excluded.scope_id AND s.owner_agent_id = excluded.agent_id
+                ) THEN 1 ELSE 0 END,
                 granted_at_ms = excluded.granted_at_ms,
                 granted_by_agent_id = excluded.granted_by_agent_id
+        ")?;
+        let _ = tx.exec(sql"
+            INSERT INTO audit_events(event_id, operation_id, actor_agent_id, scope_id, event_type, target_id, outcome, occurred_at_ms, metadata_json)
+            VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'scope.access_grant', $grantee_agent_id, 'success', $granted, '{}')
         ")?;
     })?
 }
