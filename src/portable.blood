@@ -48,6 +48,12 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
         {
             fail StoreError.InvalidArgument
         }
+        if memory.versions[i].summary is Option.Some { value } && value.len() > 16384u64 {
+            fail StoreError.InvalidArgument
+        }
+        if memory.versions[i].change_reason is Option.Some { value } && value.len() > 2048u64 {
+            fail StoreError.InvalidArgument
+        }
         let _ = try { std.json.Value.parse(memory.versions[i].metadata_json)? } catch {
             std.json.Bad { .. } => fail StoreError.InvalidArgument,
         }
@@ -196,6 +202,7 @@ pub fn import_scope(actor_agent_id: str, target_scope_id: str, payload: str) -> 
         std.json.Bad { .. } => fail StoreError.InvalidArgument,
     }
     if envelope.format != "bloodory.scope-export" || envelope.schema_version != 1i64
+        || envelope.source_scope_id.trim().is_empty() || envelope.source_scope_id.len() > 256u64
         || envelope.memories.len() > 10000u64
     {
         fail StoreError.InvalidArgument
