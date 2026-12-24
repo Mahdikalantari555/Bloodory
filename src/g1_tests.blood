@@ -131,7 +131,7 @@ test "G1: scope grants are explicit and read-only access cannot write" {
         assert denied
         assert get_memory(outsider.agent_id, "missing")? is .None
 
-        grant_scope_access(owner.agent_id, scope.scope_id, outsider.agent_id, true, false)?
+        grant_scope_access(owner.agent_id, scope.scope_id, outsider.agent_id, .ReadOnly)?
         let receipt = remember(owner.agent_id, test_draft(scope.scope_id, "shared read-only"))?
         let readable = get_memory(outsider.agent_id, receipt.memory_id)?
         assert readable is .Some(_)
@@ -155,7 +155,7 @@ test "G1: child scopes do not inherit parent access" {
         let other = register_agent("other")?
         let parent = create_scope(owner.agent_id, .Project, "parent", Option<str>.None, Option<i64>.None)?
         let child = create_scope(owner.agent_id, .Session, "child", Option<str>.Some { value: parent.scope_id.clone() }, Option<i64>.None)?
-        grant_scope_access(owner.agent_id, parent.scope_id, other.agent_id, true, true)?
+        grant_scope_access(owner.agent_id, parent.scope_id, other.agent_id, .ReadWrite)?
         let denied: bool = try {
             let _ = list_memories(other.agent_id, child.scope_id, 10u64)?
             false
@@ -254,8 +254,8 @@ test "G1: administration is audited and owner admin cannot be downgraded" {
         let owner = register_agent("owner")?
         let other = register_agent("other")?
         let scope = create_scope(owner.agent_id, .Project, "audited", Option<str>.None, Option<i64>.None)?
-        grant_scope_access(owner.agent_id, scope.scope_id, other.agent_id, true, false)?
-        grant_scope_access(owner.agent_id, scope.scope_id, owner.agent_id, false, false)?
+        grant_scope_access(owner.agent_id, scope.scope_id, other.agent_id, .ReadOnly)?
+        grant_scope_access(owner.agent_id, scope.scope_id, owner.agent_id, .ReadOnly)?
         let owner_admin = sql.scalar<i64>(
             "SELECT can_admin FROM scope_access WHERE scope_id = ? AND agent_id = ?",
             [sql.text(scope.scope_id), sql.text(owner.agent_id)],
@@ -271,7 +271,7 @@ test "G1: administration is audited and owner admin cannot be downgraded" {
             [sql.text(owner.agent_id)],
         )?
         let disabled_admin_denied: bool = try {
-            grant_scope_access(owner.agent_id, scope.scope_id, other.agent_id, true, true)?
+            grant_scope_access(owner.agent_id, scope.scope_id, other.agent_id, .ReadWrite)?
             false
         } catch {
             StoreError.PermissionDenied => true,
