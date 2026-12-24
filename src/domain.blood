@@ -162,3 +162,70 @@ pub struct MemoryReceipt {
     pub version: i64,
     pub operation_id: str,
 }
+
+@derive(sql.Row)
+pub struct ProvenanceRecord {
+    pub provenance_id: str,
+    pub memory_id: str,
+    pub memory_version: i64,
+    pub source_kind: str,
+    pub source_ref: Option<str>,
+    pub source_label: Option<str>,
+    pub source_timestamp_ms: Option<i64>,
+    pub extraction_method: Option<str>,
+    pub provider_name: Option<str>,
+    pub provider_model: Option<str>,
+    pub metadata_json: str,
+    pub created_at_ms: i64,
+}
+
+@derive(std.Json)
+pub struct PortableVersion {
+    pub version: i64,
+    pub content: str,
+    pub summary: Option<str>,
+    pub metadata_json: str,
+    pub recorded_at_ms: i64,
+    pub change_reason: Option<str>,
+}
+
+@derive(std.Json)
+pub struct PortableProvenance {
+    pub memory_version: i64,
+    pub source_kind: str,
+    pub source_ref: Option<str>,
+    pub source_label: Option<str>,
+    pub source_timestamp_ms: Option<i64>,
+    pub extraction_method: Option<str>,
+    pub provider_name: Option<str>,
+    pub provider_model: Option<str>,
+    pub metadata_json: str,
+    pub created_at_ms: i64,
+}
+
+@derive(std.Json)
+pub struct PortableMemory {
+    pub memory_type: str,
+    pub status: str,
+    pub content: str,
+    pub summary: Option<str>,
+    pub current_version: i64,
+    pub confidence: Option<f64>,
+    pub importance: Option<f64>,
+    pub valid_from_ms: Option<i64>,
+    pub valid_to_ms: Option<i64>,
+    pub observed_at_ms: Option<i64>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub expires_at_ms: Option<i64>,
+    pub versions: Vec<PortableVersion>,
+    pub provenance: Vec<PortableProvenance>,
+}
+
+@derive(std.Json)
+pub struct ExportEnvelope {
+    pub format: str,
+    pub schema_version: i64,
+    pub source_scope_id: str,
+    pub memories: Vec<PortableMemory>,
+}
