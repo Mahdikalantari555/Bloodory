@@ -4,7 +4,7 @@
 
 Bloodory is an independent memory infrastructure project. It gives agents a durable, inspectable and queryable memory store without binding the engine to a particular agent framework, model provider or cloud service.
 
-> **Project status: Phase 0 / G0 feasibility complete.** The repository now contains a tested Blood 0.0.22 executable and SQLite/FTS5/JSON-RPC feasibility spike. The memory engine itself (G1+) is not yet implemented and this spike is not production-ready.
+ > **Project status: Phase 1 / G1 canonical memory store complete (2026-12-24).** The repository now has a tested relational memory store, explicit scope authorization, immutable version history, provenance/audit, deterministic JSON export/import and a passing Blood CI gate. CLI, MCP, HTTP, retrieval and lifecycle governance remain future phases; this is not yet a production-ready agent service.
 
 ## Why Bloodory?
 
@@ -106,13 +106,26 @@ blood --version
 blood pkg lock
 blood test
 blood check
-blood lint
-blood build bloodory.main -o /tmp/bloodory-g0
+blood lint src
+blood build bloodory.main -o /tmp/bloodory-g1
 ```
 
 Important limitation: the pinned bsqlite FTS5 implementation rejects the native `rebuild` command. Bloodory verifies this negative case and tests a transactional external-content index recreation/repopulation fallback. WAL concurrent-reader behavior is verified on POSIX; Windows uses a different writer-locking model and is not covered by that concurrency test.
 
-G0 establishes only toolchain and persistence feasibility. It does not implement the canonical memory store, scopes, provenance, lifecycle, retrieval or agent interfaces.
+G0 was the toolchain/persistence feasibility gate. G1 subsequently implemented the canonical memory store, scopes, provenance, immutable versions and portable scope snapshots. Lifecycle governance, retrieval and agent interfaces remain future phases.
+
+## G1 verified canonical store
+
+G1 is complete on the pinned Blood 0.0.22 toolchain. Implemented modules:
+
+- `src/schema.blood`: immutable checksummed migration v1 and relational constraints;
+- `src/domain.blood`: typed domain records, access levels, store errors and portable data structures;
+- `src/store.blood`: agent/scope administration, explicit authorization, CRUD, immutable versions, optimistic concurrency, provenance and audit;
+- `src/portable.blood`: deterministic versioned scope export and validated transactional import.
+
+The G1 CI suite reports 15 executed tests with zero failures/refusals. It covers migration rollback/checksum drift, access isolation and owner grants, optimistic conflicts, immutable history, malformed metadata, file-backed close/reopen, deterministic export/import round-trip and malformed-import rejection. The same run passed `blood check`, `blood lint src` and `blood build bloodory.main`. Toolchain and project-analysis caches restored successfully.
+
+Portable imports target an existing writable scope. The importer regenerates database-local IDs and maps author identity to the importing actor; it preserves version/content/provenance history. The portable payload is bounded to 16 MiB. This is not a full database backup/restore facility.
 
 ## License and integrations
 
@@ -130,6 +143,6 @@ Bloodory is licensed under the MIT License. It is provider-neutral and has no Cl
 
 ## Current status
 
-G0 feasibility code and automated tests are now committed. No canonical memory runtime, SDK, MCP server, schema migration or performance claim should be treated as implemented yet.
+G0 and G1 are implemented and CI-verified on the feature branch. The canonical store is available as native Blood APIs, but no CLI, MCP server, HTTP service, hybrid retrieval, conflict/consolidation workflow or performance claim should be treated as implemented yet.
 
 See [Roadmap and verification](docs/ROADMAP.md) for G1 and later implementation gates.
