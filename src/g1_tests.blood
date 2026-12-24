@@ -15,7 +15,7 @@ priv fn test_provenance(move label: str) -> ProvenanceInput {
 
 priv fn test_draft(scope_id: str, content: str) -> MemoryDraft {
     MemoryDraft {
-        scope_id,
+        scope_id: scope_id.clone(),
         memory_type: .Semantic,
         content,
         summary: Option<str>.None,
