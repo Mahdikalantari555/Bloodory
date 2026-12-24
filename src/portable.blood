@@ -35,7 +35,9 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
     if memory.current_version < 1i64 || memory.current_version.to_u64() != memory.versions.len() {
         fail StoreError.InvalidArgument
     }
-    if memory.versions.len() == 0u64 || memory.versions.len() > 10000u64 {
+    if memory.versions.len() == 0u64 || memory.versions.len() > 10000u64
+        || memory.provenance.len() > 10000u64
+    {
         fail StoreError.InvalidArgument
     }
     for i in 0..memory.versions.len() {
@@ -77,7 +79,7 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
 
 priv fn portable_memory(mut tx: sql.Tx, move record: MemoryRecord) -> PortableMemory
     needs { sql.Db }
-    fails { sql.Error }
+    fails { sql.Error, StoreError }
 {
     let record_id = record.memory_id.clone()
     let version_rows = tx.query_as<MemoryVersion>(sql"
@@ -119,7 +121,7 @@ priv fn portable_memory(mut tx: sql.Tx, move record: MemoryRecord) -> PortableMe
             created_at_ms: p.created_at_ms,
         }
     })
-    PortableMemory {
+    let portable = PortableMemory {
         memory_type: record.memory_type,
         status: record.status,
         content: record.content,
@@ -136,6 +138,8 @@ priv fn portable_memory(mut tx: sql.Tx, move record: MemoryRecord) -> PortableMe
         versions,
         provenance,
     }
+    validate_portable_memory(portable)?
+    portable
 }
 
 /// Export one authorized scope as deterministic JSON. Memory, version and provenance arrays are
@@ -160,7 +164,9 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
             FROM memories
             WHERE scope_id = $scope_id AND deleted_at_ms IS NULL
             ORDER BY memory_id ASC
+            LIMIT 10001
         ")?;
+        if records.len() > 10000u64 { fail StoreError.InvalidArgument }
         let exported: Vec<PortableMemory> = Vec.new<PortableMemory>()
         for i in 0..records.len() {
             exported.push(portable_memory(mut tx, records[i].clone())?)
