@@ -99,7 +99,15 @@ test "G0: FTS5 create, index, query, delete, and rebuild" {
             [sql.text("canopy")],
         )? == 0i64
 
-        let _ = sql.exec("INSERT INTO documents_fts(documents_fts) VALUES('rebuild')", [])?
+        // The pinned bsqlite FTS5 command set intentionally rejects native 'rebuild'.
+        assert (try sql.exec("INSERT INTO documents_fts(documents_fts) VALUES('rebuild')", [])) is .Err(_)
+
+        // Rebuild transactionally by recreating the external-content index and repopulating it.
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            let _ = tx.exec(sql"DROP TABLE documents_fts")?
+            let _ = tx.exec(sql"CREATE VIRTUAL TABLE documents_fts USING fts5(body, content='documents', content_rowid='id')")?
+            let _ = tx.exec(sql"INSERT INTO documents_fts(rowid, body) SELECT id, body FROM documents")?
+        })?
         assert sql.scalar<i64>(
             "SELECT count(*) FROM documents_fts WHERE documents_fts MATCH ?",
             [sql.text("canopy")],

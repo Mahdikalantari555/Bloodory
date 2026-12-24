@@ -9,7 +9,7 @@ The product ambition is broad, but the first release must remain a small, reliab
 
 ## 2. Phase 0 — Blood feasibility spike
 
-**Status (2026-12-24):** Spike package and tests authored. CI verified the cached 0.0.22 toolchain and generated a pinned four-dependency lockfile. Three of four initial tests passed; the FTS5 test exposed unsupported direct virtual-table deletion and is being corrected to use external-content FTS5 with triggers. See [G0_FEASIBILITY.md](G0_FEASIBILITY.md). See [G0_FEASIBILITY.md](G0_FEASIBILITY.md) for source findings and the verification ledger.
+**Status (2026-12-24):** Spike package and tests authored. CI verified the cached 0.0.22 toolchain and generated a pinned four-dependency lockfile. Three of four initial tests passed; FTS5 was adapted to external-content tables and triggers. The pinned implementation also rejects the native FTS5 `rebuild` command, so the G0 spike is testing transactional drop/recreate/repopulate as the narrow alternative. See [G0_FEASIBILITY.md](G0_FEASIBILITY.md). See [G0_FEASIBILITY.md](G0_FEASIBILITY.md) for source findings and the verification ledger.
 
 **Goal:** prove that the selected Blood toolchain can support a minimal local application before designing around unstable APIs.
 
