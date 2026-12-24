@@ -166,7 +166,7 @@ Exit criteria:
 - provenance and audit rows are atomic with memory writes;
 - export/import round-trip preserves canonical values.
 
-The final G1 suite also covers file-backed close/reopen, foreign-key enforcement, malformed metadata, invalid temporal intervals, malformed import rejection and bounded portable payloads. CI run #62 on the G1 branch passed: 15 tests executed, 0 failed, 0 refused; `blood check`, `blood lint` and binary build passed.
+The final G1 suite also covers file-backed close/reopen, foreign-key enforcement, malformed metadata, invalid temporal intervals and malformed import rejection. Export/import enforce payload and field-size bounds; exhaustive boundary fuzzing remains in the G5 hardening phase. CI run #73 on the G1 code passed: 15 tests executed, 0 failed, 0 refused; `blood check`, `blood lint src` and binary build passed.
 
 
 ### Unit tests
