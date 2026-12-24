@@ -81,9 +81,24 @@ Preview returns a proposed derived memory and exact source version list. Apply r
 
 Deletes one memory, a scope or a selected set under an explicit deletion policy. The response reports active-database deletion and separately identifies backups/exports that are outside the operation's control.
 
-### export / backup / restore
+### export_scope / import_scope
 
-Export is a portable logical representation with schema version and integrity metadata. Backup uses a consistent SQLite-aware snapshot. Restore validates schema, integrity and version compatibility before making data active.
+The G1 native Blood API implements logical scope export/import:
+
+- `export_scope(actor_agent_id, scope_id)` requires active-agent read access and returns deterministic JSON with `format = "bloodory.scope-export"` and `schema_version = 1`.
+- `import_scope(actor_agent_id, target_scope_id, payload)` requires active-agent write access to an existing target scope. It validates the full payload before opening one write transaction.
+- Payloads are limited to 16 MiB and 10,000 memories; each memory is bounded to 10,000 versions and 10,000 provenance rows, plus per-field limits.
+- Export includes current projections, immutable version history and provenance. It excludes audit history, export timestamps and database-local IDs.
+- Import generates new memory/provenance IDs, maps authors to the importing actor, preserves version numbers/content/metadata/source timestamps, and appends content-free audit events.
+- Invalid input is rejected before writes; SQL failure during import rolls back the complete operation.
+
+This is logical memory portability, not a SQLite backup. A database backup/restore API remains a separate future operation and must use a consistent SQLite-aware snapshot. Restore must validate schema, integrity and version compatibility before making data active.
+
+### Implemented G1 native API
+
+The following operations are implemented and covered by the G1 suite: `register_agent`, `create_scope`, `grant_scope_access` (read-only or read-write), `remember`, `get_memory`, `list_memories`, `update_memory` (expected-version check), `get_memory_version`, `export_scope` and `import_scope`.
+
+Agent IDs are logical caller identities, not authentication credentials. Adapters must establish actor identity before calling the store. Scope grants are explicit; parent-child scope relationships do not inherit permissions.
 
 ## 4. MCP surface
 
