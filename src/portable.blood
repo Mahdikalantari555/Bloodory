@@ -76,6 +76,7 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
 }
 
 priv fn portable_memory(mut tx: sql.Tx, move record: MemoryRecord) -> PortableMemory
+    needs { sql.Db }
     fails { sql.Error }
 {
     let record_id = record.memory_id.clone()
