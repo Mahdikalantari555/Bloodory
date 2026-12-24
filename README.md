@@ -123,7 +123,7 @@ G1 is complete on the pinned Blood 0.0.22 toolchain. Implemented modules:
 - `src/store.blood`: agent/scope administration, explicit authorization, CRUD, immutable versions, optimistic concurrency, provenance and audit;
 - `src/portable.blood`: deterministic versioned scope export and validated transactional import.
 
-The G1 CI suite reports 15 executed tests with zero failures/refusals. It covers migration rollback/checksum drift, access isolation and owner grants, optimistic conflicts, immutable history, malformed metadata, file-backed close/reopen, deterministic export/import round-trip and malformed-import rejection. The same run passed `blood check`, `blood lint src` and `blood build bloodory.main`. Toolchain and project-analysis caches restored successfully.
+The G1 CI suite reports 15 executed tests with zero failures/refusals. It covers migration rollback/checksum drift, access isolation and owner grants, optimistic conflicts, immutable history, malformed metadata, file-backed close/reopen, deterministic export/import round-trip and malformed-import rejection. The same run passed `blood check`, `blood lint src` and `blood build bloodory.main`. Toolchain and project-analysis caches restored successfully. `blood-lint.json` permits the `unwired_export` advice because these public core APIs are intentionally consumed by future SDK/CLI/MCP adapters; it does not suppress type, safety or correctness diagnostics.
 
 Portable imports target an existing writable scope. The importer regenerates database-local IDs and maps author identity to the importing actor; it preserves version/content/provenance history. The portable payload is bounded to 16 MiB. This is not a full database backup/restore facility.
 
