@@ -154,13 +154,16 @@ pub fn grant_scope_access(
     actor_agent_id: str,
     scope_id: str,
     grantee_agent_id: str,
-    can_read: bool,
-    can_write: bool,
+    access: ScopeAccess,
 ) -> ()
     needs { sql.Db, std.sys.Clock, std.sys.Random }
     fails { sql.Error, StoreError, std.os.Errno }
 {
-    if can_write && !can_read { fail StoreError.InvalidArgument }
+    let can_read = true
+    let can_write = match access {
+        .ReadOnly => false,
+        .ReadWrite => true,
+    }
     let granted = now_ms()
     let event_id = new_id()?
     let operation_id = new_id()?
