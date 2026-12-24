@@ -63,7 +63,7 @@ jobs:
           path: |
             .blood/store
             .blood/store-main
-          key: blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-${{ hashFiles('package.blood', 'workspace.blood', 'package.lock', '**/*.blood') }}
+          key: blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-${{ hashFiles('package.blood', 'workspace.blood', 'package.lock', 'src/**/*.blood', 'tests/**/*.blood') }}
           restore-keys: |
             blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-
 
@@ -141,7 +141,7 @@ jobs:
           path: |
             .blood/store
             .blood/store-main
-          key: blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-${{ hashFiles('package.blood', 'workspace.blood', 'package.lock', '**/*.blood') }}
+          key: blood-store-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-${{ hashFiles('package.blood', 'workspace.blood', 'package.lock', 'src/**/*.blood', 'tests/**/*.blood') }}
 
       - name: Upload diagnostics
         if: always()
