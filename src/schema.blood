@@ -140,10 +140,10 @@ priv const G1_MIGRATIONS: [sql.Migration; 1] = [
 
 /// Apply all pending, checksummed G1 migrations. Blood's sql.migrate runs each migration atomically.
 pub fn migrate() -> u64 needs { sql.Db } fails { sql.Error } {
-    sql.migrate(G1_MIGRATIONS)
+    sql.migrate(G1_MIGRATIONS)?
 }
 
 /// Return the latest migration version after migrate() has initialized the schema.
 pub fn schema_version() -> i64 needs { sql.Db } fails { sql.Error } {
-    sql.scalar<i64>("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [])
+    sql.scalar<i64>("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [])?
 }

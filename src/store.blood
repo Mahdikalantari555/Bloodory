@@ -5,7 +5,7 @@ priv fn now_ms() -> i64 needs { std.sys.Clock } {
 }
 
 priv fn new_id() -> str needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno } {
-    std.Uuid.v7().text()
+    std.Uuid.v7()?.text()
 }
 
 priv fn validate_name(value: str) fails { StoreError } {
@@ -14,7 +14,7 @@ priv fn validate_name(value: str) fails { StoreError } {
     }
 }
 
-priv fn validate_provenance(p: ProvenanceInput) fails { StoreError, std.json.Bad } {
+priv fn validate_provenance(p: ProvenanceInput) fails { StoreError } {
     if p.source_kind.trim().is_empty() || p.source_kind.len() > 64u64 {
         fail StoreError.InvalidArgument
     }
@@ -27,10 +27,10 @@ priv fn validate_provenance(p: ProvenanceInput) fails { StoreError, std.json.Bad
     if p.metadata_json.len() > 65536u64 {
         fail StoreError.InvalidArgument
     }
-    let _ = std.json.format_pretty(p.metadata_json)?
+    let _ = try std.json.format_pretty(p.metadata_json) catch { _ => fail StoreError.InvalidArgument }
 }
 
-priv fn validate_draft(d: MemoryDraft) fails { StoreError, std.json.Bad } {
+priv fn validate_draft(d: MemoryDraft) fails { StoreError } {
     if d.content.trim().is_empty() || d.content.len() > 1000000u64 {
         fail StoreError.InvalidArgument
     }
@@ -40,7 +40,7 @@ priv fn validate_draft(d: MemoryDraft) fails { StoreError, std.json.Bad } {
     if d.metadata_json.len() > 65536u64 {
         fail StoreError.InvalidArgument
     }
-    if d.valid_from_ms is Option.Some { from_ms }
+    if d.valid_from_ms is Option.Some { value: from_ms }
         && d.valid_to_ms is Option.Some { to_ms }
         && to_ms < from_ms
     {
@@ -52,11 +52,11 @@ priv fn validate_draft(d: MemoryDraft) fails { StoreError, std.json.Bad } {
     if d.importance is Option.Some { v } && (v < 0.0 || v > 1.0) {
         fail StoreError.InvalidArgument
     }
-    let _ = std.json.format_pretty(d.metadata_json)?
+    let _ = try std.json.format_pretty(d.metadata_json) catch { _ => fail StoreError.InvalidArgument }
     validate_provenance(d.provenance)?
 }
 
-priv fn validate_update(u: MemoryUpdate) fails { StoreError, std.json.Bad } {
+priv fn validate_update(u: MemoryUpdate) fails { StoreError } {
     if u.content.trim().is_empty() || u.content.len() > 1000000u64 {
         fail StoreError.InvalidArgument
     }
@@ -69,7 +69,7 @@ priv fn validate_update(u: MemoryUpdate) fails { StoreError, std.json.Bad } {
     if u.metadata_json.len() > 65536u64 {
         fail StoreError.InvalidArgument
     }
-    let _ = std.json.format_pretty(u.metadata_json)?
+    let _ = try std.json.format_pretty(u.metadata_json) catch { _ => fail StoreError.InvalidArgument }
     validate_provenance(u.provenance)?
 }
 
@@ -112,7 +112,7 @@ pub fn create_scope(
         ")?;
         if actor.is_none() { fail StoreError.PermissionDenied }
 
-        if parent_scope_id is Option.Some { parent_id } {
+        if parent_scope_id is Option.Some { value: parent_id } {
             let allowed = tx.scalar_opt<i64>(sql"
                 SELECT 1 FROM scope_access
                 WHERE scope_id = $parent_id AND agent_id = $actor_agent_id AND can_admin = 1
@@ -178,7 +178,7 @@ pub fn grant_scope_access(
 /// Create a memory, its initial immutable version, provenance and audit event atomically.
 pub fn remember(actor_agent_id: str, draft: MemoryDraft) -> MemoryReceipt
     needs { sql.Db, std.sys.Clock, std.sys.Random }
-    fails { sql.Error, StoreError, std.json.Bad, std.os.Errno }
+    fails { sql.Error, StoreError, std.os.Errno }
 {
     validate_draft(draft)?
     let memory_id = new_id()?
@@ -258,7 +258,7 @@ pub fn get_memory(actor_agent_id: str, memory_id: str) -> Option<MemoryRecord>
     needs { sql.Db }
     fails { sql.Error }
 {
-    sql.tx(|tx: sql.Tx| {
+    sql.tx(|mut tx: sql.Tx| {
         tx.query_opt<MemoryRecord>(sql"
             SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
                    m.content, m.summary, m.current_version, m.confidence, m.importance,
@@ -307,7 +307,7 @@ pub fn update_memory(
     update: MemoryUpdate,
 ) -> MemoryReceipt
     needs { sql.Db, std.sys.Clock, std.sys.Random }
-    fails { sql.Error, StoreError, std.json.Bad, std.os.Errno }
+    fails { sql.Error, StoreError, std.os.Errno }
 {
     if expected_version < 1i64 || expected_version == std.i64.MAX {
         fail StoreError.InvalidArgument
