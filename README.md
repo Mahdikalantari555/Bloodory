@@ -4,7 +4,7 @@
 
 Bloodory is an independent memory infrastructure project. It gives agents a durable, inspectable and queryable memory store without binding the engine to a particular agent framework, model provider or cloud service.
 
- > **Project status: Phase 1 / G1 canonical memory store complete (2026-12-24).** The repository now has a tested relational memory store, explicit scope authorization, immutable version history, provenance/audit, deterministic JSON export/import and a passing Blood CI gate. CLI, MCP, HTTP, retrieval and lifecycle governance remain future phases; this is not yet a production-ready agent service.
+> **Project status: Phase 1 / G1 canonical memory store complete (2026-12-24).** The repository now has a tested relational memory store, explicit scope authorization, immutable version history, provenance/audit, deterministic JSON export/import and a passing Blood CI gate. CLI, MCP, HTTP, retrieval and lifecycle governance remain future phases; this is not yet a production-ready agent service.
 
 ## Why Bloodory?
 
