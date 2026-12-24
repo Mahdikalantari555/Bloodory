@@ -1,0 +1,66 @@
+namespace bloodory
+
+test "G1: canonical schema migration is idempotent and records version" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        assert migrate()? == 1u64
+        assert migrate()? == 0u64
+        assert schema_version()? == 1i64
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('agents','scopes','scope_access','memories','memory_versions','provenance','audit_events')",
+            [],
+        )? == 7i64
+    }
+}
+
+test "G1: schema migration rejects checksum drift" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        assert migrate()? == 1u64
+        let changed = try sql.migrate([
+            sql.Migration {
+                version: 1,
+                name: "canonical_memory_store",
+                up: "CREATE TABLE deliberately_different(id INTEGER PRIMARY KEY)"
+            }
+        ])
+        assert changed is .Err(_)
+        assert schema_version()? == 1i64
+    }
+}
+
+test "G1: failed migration rolls back its DDL and data" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let failed = try sql.migrate([
+            sql.Migration {
+                version: 1,
+                name: "atomic_failure",
+                up: """
+                    CREATE TABLE migration_must_rollback(id INTEGER PRIMARY KEY);
+                    INSERT INTO missing_table(id) VALUES(1);
+                """
+            }
+        ])
+        assert failed is .Err(_)
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'migration_must_rollback'",
+            [],
+        )? == 0i64
+        assert sql.scalar<i64>("SELECT count(*) FROM schema_migrations", [])? == 0i64
+    }
+}
+
+test "G1: canonical schema rejects invalid memory and scope kinds" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let bad_scope = try sql.exec(
+            "INSERT INTO scopes(scope_id, kind, owner_agent_id, display_name, created_at_ms) VALUES(?, ?, ?, ?, ?)",
+            [sql.text("scope-1"), sql.text("unknown"), sql.text("agent-1"), sql.text("test"), sql.int(1i64)],
+        )
+        assert bad_scope is .Err(_)
+
+        let bad_memory = try sql.exec(
+            "INSERT INTO memories(memory_id, scope_id, created_by_agent_id, memory_type, status, content, current_version, created_at_ms, updated_at_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [sql.text("memory-1"), sql.text("scope-1"), sql.text("agent-1"), sql.text("unknown"), sql.text("active"), sql.text("content"), sql.int(1i64), sql.int(1i64), sql.int(1i64)],
+        )
+        assert bad_memory is .Err(_)
+    }
+}

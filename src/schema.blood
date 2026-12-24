@@ -1,0 +1,131 @@
+namespace bloodory
+
+/// Initial canonical-store schema. Applied migrations are immutable; append a new version instead
+/// of editing this SQL after it has shipped.
+priv const G1_MIGRATIONS: [sql.Migration; 1] = [
+    sql.Migration {
+        version: 1,
+        name: "canonical_memory_store",
+        up: """
+            CREATE TABLE agents (
+                agent_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL CHECK(length(display_name) BETWEEN 1 AND 256),
+                created_at_ms INTEGER NOT NULL,
+                disabled_at_ms INTEGER
+            );
+
+            CREATE TABLE scopes (
+                scope_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK(kind IN ('instance','user','project','agent','session')),
+                parent_scope_id TEXT REFERENCES scopes(scope_id) ON DELETE RESTRICT,
+                owner_agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE RESTRICT,
+                display_name TEXT NOT NULL CHECK(length(display_name) BETWEEN 1 AND 256),
+                created_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER,
+                CHECK(parent_scope_id IS NULL OR parent_scope_id <> scope_id)
+            );
+
+            CREATE INDEX scopes_parent ON scopes(parent_scope_id);
+            CREATE INDEX scopes_owner ON scopes(owner_agent_id);
+
+            -- Access is explicit per scope. Parent scopes do not implicitly grant child access.
+            CREATE TABLE scope_access (
+                scope_id TEXT NOT NULL REFERENCES scopes(scope_id) ON DELETE CASCADE,
+                agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
+                can_read INTEGER NOT NULL CHECK(can_read IN (0,1)),
+                can_write INTEGER NOT NULL CHECK(can_write IN (0,1)),
+                can_admin INTEGER NOT NULL CHECK(can_admin IN (0,1)),
+                granted_at_ms INTEGER NOT NULL,
+                granted_by_agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE RESTRICT,
+                PRIMARY KEY(scope_id, agent_id),
+                CHECK(can_write = 0 OR can_read = 1),
+                CHECK(can_admin = 0 OR (can_read = 1 AND can_write = 1))
+            );
+
+            CREATE INDEX scope_access_agent ON scope_access(agent_id, scope_id);
+
+            CREATE TABLE memories (
+                memory_pk INTEGER PRIMARY KEY,
+                memory_id TEXT NOT NULL UNIQUE,
+                scope_id TEXT NOT NULL REFERENCES scopes(scope_id) ON DELETE RESTRICT,
+                created_by_agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE RESTRICT,
+                memory_type TEXT NOT NULL CHECK(memory_type IN ('episodic','semantic','procedural','working','temporal')),
+                status TEXT NOT NULL CHECK(status IN ('active','superseded','archived','expired','pending_review')),
+                content TEXT NOT NULL CHECK(length(content) BETWEEN 1 AND 1000000),
+                summary TEXT,
+                current_version INTEGER NOT NULL CHECK(current_version >= 1),
+                confidence REAL,
+                importance REAL,
+                valid_from_ms INTEGER,
+                valid_to_ms INTEGER,
+                observed_at_ms INTEGER,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER,
+                deleted_at_ms INTEGER,
+                CHECK(valid_to_ms IS NULL OR valid_from_ms IS NULL OR valid_to_ms >= valid_from_ms)
+            );
+
+            CREATE INDEX memories_scope_type_status ON memories(scope_id, memory_type, status);
+            CREATE INDEX memories_valid_time ON memories(valid_from_ms, valid_to_ms);
+            CREATE INDEX memories_expiry ON memories(expires_at_ms);
+
+            CREATE TABLE memory_versions (
+                memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+                version INTEGER NOT NULL CHECK(version >= 1),
+                content TEXT NOT NULL,
+                summary TEXT,
+                metadata_json TEXT NOT NULL,
+                recorded_at_ms INTEGER NOT NULL,
+                recorded_by_agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE RESTRICT,
+                change_reason TEXT,
+                PRIMARY KEY(memory_id, version)
+            );
+
+            CREATE TABLE provenance (
+                provenance_id TEXT PRIMARY KEY,
+                memory_id TEXT NOT NULL,
+                memory_version INTEGER NOT NULL,
+                source_kind TEXT NOT NULL,
+                source_ref TEXT,
+                source_label TEXT,
+                source_timestamp_ms INTEGER,
+                extraction_method TEXT,
+                provider_name TEXT,
+                provider_model TEXT,
+                metadata_json TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                FOREIGN KEY(memory_id, memory_version)
+                    REFERENCES memory_versions(memory_id, version) ON DELETE CASCADE
+            );
+
+            CREATE INDEX provenance_memory_version ON provenance(memory_id, memory_version);
+
+            CREATE TABLE audit_events (
+                event_id TEXT PRIMARY KEY,
+                operation_id TEXT NOT NULL,
+                actor_agent_id TEXT REFERENCES agents(agent_id) ON DELETE RESTRICT,
+                scope_id TEXT REFERENCES scopes(scope_id) ON DELETE RESTRICT,
+                event_type TEXT NOT NULL,
+                target_id TEXT,
+                target_version INTEGER,
+                outcome TEXT NOT NULL,
+                occurred_at_ms INTEGER NOT NULL,
+                metadata_json TEXT NOT NULL
+            );
+
+            CREATE INDEX audit_operation ON audit_events(operation_id);
+            CREATE INDEX audit_target ON audit_events(target_id, target_version);
+        """
+    }
+]
+
+/// Apply all pending, checksummed G1 migrations. Blood's sql.migrate runs each migration atomically.
+pub fn migrate() -> u64 needs { sql.Db } fails { sql.Error } {
+    sql.migrate(G1_MIGRATIONS)
+}
+
+/// Return the latest migration version after migrate() has initialized the schema.
+pub fn schema_version() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar<i64>("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [])
+}
