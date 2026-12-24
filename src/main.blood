@@ -1,6 +1,6 @@
 namespace bloodory
 
-/// Minimal executable proving the pinned Blood package can build a binary.
+/// Minimal package executable. G1 exposes the canonical store as native Blood APIs; adapters are added in later phases.
 pub fn main() -> u8 {
     0
 }
