@@ -27,7 +27,7 @@ priv fn validate_provenance(p: ProvenanceInput) fails { StoreError } {
     if p.metadata_json.len() > 65536u64 {
         fail StoreError.InvalidArgument
     }
-    let _ = try std.json.decode<std.json.Value>(p.metadata_json) catch { _ => fail StoreError.InvalidArgument }
+    let _ = try { std.json.Value.parse(p.metadata_json)? } catch { std.json.Bad { .. } => fail StoreError.InvalidArgument }
 }
 
 priv fn validate_draft(d: MemoryDraft) fails { StoreError } {
@@ -52,7 +52,7 @@ priv fn validate_draft(d: MemoryDraft) fails { StoreError } {
     if d.importance is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
         fail StoreError.InvalidArgument
     }
-    let _ = try std.json.decode<std.json.Value>(d.metadata_json) catch { _ => fail StoreError.InvalidArgument }
+    let _ = try { std.json.Value.parse(d.metadata_json)? } catch { std.json.Bad { .. } => fail StoreError.InvalidArgument }
     validate_provenance(d.provenance)?
 }
 
@@ -69,7 +69,7 @@ priv fn validate_update(u: MemoryUpdate) fails { StoreError } {
     if u.metadata_json.len() > 65536u64 {
         fail StoreError.InvalidArgument
     }
-    let _ = try std.json.decode<std.json.Value>(u.metadata_json) catch { _ => fail StoreError.InvalidArgument }
+    let _ = try { std.json.Value.parse(u.metadata_json)? } catch { std.json.Bad { .. } => fail StoreError.InvalidArgument }
     validate_provenance(u.provenance)?
 }
 
@@ -178,26 +178,22 @@ pub fn grant_scope_access(
         ")?;
         if active.is_none() { fail StoreError.NotFound }
 
-        let _ = tx.exec(sql"
-            INSERT INTO scope_access(
-                scope_id, agent_id, can_read, can_write, can_admin, granted_at_ms, granted_by_agent_id
-            ) VALUES($scope_id, $grantee_agent_id, $can_read, $can_write, 0, $granted, $actor_agent_id)
-            ON CONFLICT(scope_id, agent_id) DO UPDATE SET
-                can_read = CASE WHEN EXISTS(
-                    SELECT 1 FROM scopes s
-                    WHERE s.scope_id = excluded.scope_id AND s.owner_agent_id = excluded.agent_id
-                ) THEN 1 ELSE excluded.can_read END,
-                can_write = CASE WHEN EXISTS(
-                    SELECT 1 FROM scopes s
-                    WHERE s.scope_id = excluded.scope_id AND s.owner_agent_id = excluded.agent_id
-                ) THEN 1 ELSE excluded.can_write END,
-                can_admin = CASE WHEN EXISTS(
-                    SELECT 1 FROM scopes s
-                    WHERE s.scope_id = excluded.scope_id AND s.owner_agent_id = excluded.agent_id
-                ) THEN 1 ELSE 0 END,
-                granted_at_ms = excluded.granted_at_ms,
-                granted_by_agent_id = excluded.granted_by_agent_id
+        let owner = tx.scalar_opt<i64>(sql"
+            SELECT 1 FROM scopes WHERE scope_id = $scope_id AND owner_agent_id = $grantee_agent_id
         ")?;
+        if owner.is_none() {
+            let _ = tx.exec(sql"
+                INSERT INTO scope_access(
+                    scope_id, agent_id, can_read, can_write, can_admin, granted_at_ms, granted_by_agent_id
+                ) VALUES($scope_id, $grantee_agent_id, $can_read, $can_write, 0, $granted, $actor_agent_id)
+                ON CONFLICT(scope_id, agent_id) DO UPDATE SET
+                    can_read = excluded.can_read,
+                    can_write = excluded.can_write,
+                    can_admin = 0,
+                    granted_at_ms = excluded.granted_at_ms,
+                    granted_by_agent_id = excluded.granted_by_agent_id
+            ")?;
+        }
         let _ = tx.exec(sql"
             INSERT INTO audit_events(event_id, operation_id, actor_agent_id, scope_id, event_type, target_id, outcome, occurred_at_ms, metadata_json)
             VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'scope.access_grant', $grantee_agent_id, 'success', $granted, '{}')
