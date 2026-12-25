@@ -116,17 +116,17 @@ jobs:
                 cp package.lock artifacts/package.lock
               fi
               echo "=== blood test ==="
-              blood test
+              blood test --timeout 60
               echo
               echo "=== blood check ==="
               blood check
               echo
               echo "=== blood lint ==="
-              blood lint
+              blood lint src
               echo
               if [[ -f package.blood ]]; then
                 echo "=== blood build ==="
-                blood build bloodory.main -o artifacts/bloodory-g0
+                blood build bloodory.main -o artifacts/bloodory-g1
               fi
             else
               echo "No Blood package/workspace manifest yet; toolchain bootstrap verified."

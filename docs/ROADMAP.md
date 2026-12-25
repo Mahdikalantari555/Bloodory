@@ -36,7 +36,33 @@ Exit criteria:
 
 ## 3. Phase 1 — Canonical memory store
 
+**Status: COMPLETE (2026-12-24).**
+
 **Goal:** reliable records, scopes, provenance and version history.
+
+### G1a — Schema and migration foundation
+- [x] Add immutable, checksummed schema migration v1 using the pinned `sql.migrate` API.
+- [x] Add agent, scope, explicit scope-access, memory, version, provenance and audit tables.
+- [x] Add relational constraints and lookup indexes.
+- [x] Add migration idempotency, checksum-drift and rollback tests.
+- [x] Verify all G1 tests and finish checks on GitHub Actions.
+
+### G1b — Domain and application operations
+- [x] Define typed memory/scope/status values and input validation.
+- [x] Implement agent registration and scope creation/grants.
+- [x] Implement remember/get/list with authorization checks before content reads.
+- [x] Implement immutable update with expected-version concurrency.
+- [x] Persist provenance and audit events atomically.
+- [x] Add file-backed close/reopen persistence and cross-scope negative tests.
+
+### G1c — Data portability and G1 exit
+- [x] Define deterministic JSON export format with a schema-version envelope.
+- [x] Implement export/import round-trip with validation, size bounds and atomic writes.
+- [x] Test migration from an empty database; no earlier released schema exists, so prior-version migration is not applicable to v1.
+- [x] Run full suite, `blood check`, `blood lint` and binary build.
+
+**G1 exit criteria: PASS.** Transaction atomicity, monotonic immutable versions, stale-write conflict, default-deny scope isolation, empty-database migration, file-backed reopen, deterministic export/import round-trip and full CI gates are verified. No prior schema was released before v1.
+
 
 Tasks:
 - implement schema migration runner and schema version table;
@@ -129,6 +155,19 @@ Exit criteria:
 - versioned release artifact can be installed and operated from a clean environment.
 
 ## 8. Test strategy
+
+### G1 focused tests
+
+- schema migration idempotency and checksum drift;
+- DDL and data rollback on failed migration;
+- schema constraints reject invalid kinds and versions;
+- scope authorization denies ungranted access;
+- stale expected versions never mutate current state;
+- provenance and audit rows are atomic with memory writes;
+- export/import round-trip preserves canonical values.
+
+The final G1 suite also covers file-backed close/reopen, foreign-key enforcement, malformed metadata, invalid temporal intervals and malformed import rejection. Export/import enforce payload and field-size bounds; exhaustive boundary fuzzing remains in the G5 hardening phase. CI run #76 on the final G1 code passed: 15 tests executed, 0 failed, 0 refused; `blood check`, `blood lint src` and binary build passed. Toolchain and project-analysis caches both restored successfully.
+
 
 ### Unit tests
 

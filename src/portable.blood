@@ -1,0 +1,326 @@
+namespace bloodory
+
+priv fn valid_memory_type(value: str) -> bool {
+    value == "episodic" || value == "semantic" || value == "procedural"
+        || value == "working" || value == "temporal"
+}
+
+priv fn valid_memory_status(value: str) -> bool {
+    value == "active" || value == "superseded" || value == "archived"
+        || value == "expired" || value == "pending_review"
+}
+
+priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
+    if !valid_memory_type(memory.memory_type) || !valid_memory_status(memory.status) {
+        fail StoreError.InvalidArgument
+    }
+    if memory.content.trim().is_empty() || memory.content.len() > 1000000u64 {
+        fail StoreError.InvalidArgument
+    }
+    if memory.summary is Option.Some { value } && value.len() > 16384u64 {
+        fail StoreError.InvalidArgument
+    }
+    if memory.valid_from_ms is Option.Some { value: from_ms }
+        && memory.valid_to_ms is Option.Some { value: to_ms }
+        && to_ms < from_ms
+    {
+        fail StoreError.InvalidArgument
+    }
+    if memory.confidence is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
+        fail StoreError.InvalidArgument
+    }
+    if memory.importance is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
+        fail StoreError.InvalidArgument
+    }
+    if memory.current_version < 1i64 || memory.current_version.to_u64() != memory.versions.len() {
+        fail StoreError.InvalidArgument
+    }
+    if memory.versions.len() == 0u64 || memory.versions.len() > 10000u64
+        || memory.provenance.len() > 10000u64
+    {
+        fail StoreError.InvalidArgument
+    }
+    for i in 0..memory.versions.len() {
+        if memory.versions[i].version != i.to_i64() + 1i64
+            || memory.versions[i].content.trim().is_empty()
+            || memory.versions[i].content.len() > 1000000u64
+            || memory.versions[i].metadata_json.len() > 65536u64
+        {
+            fail StoreError.InvalidArgument
+        }
+        if memory.versions[i].summary is Option.Some { value } && value.len() > 16384u64 {
+            fail StoreError.InvalidArgument
+        }
+        if memory.versions[i].change_reason is Option.Some { value } && value.len() > 2048u64 {
+            fail StoreError.InvalidArgument
+        }
+        let _ = try { std.json.Value.parse(memory.versions[i].metadata_json)? } catch {
+            std.json.Bad { .. } => fail StoreError.InvalidArgument,
+        }
+    }
+    let latest_index = memory.versions.len() - 1u64
+    if memory.versions[latest_index].content != memory.content
+        || memory.versions[latest_index].summary != memory.summary
+    {
+        fail StoreError.InvalidArgument
+    }
+    for i in 0..memory.provenance.len() {
+        if memory.provenance[i].memory_version < 1i64 || memory.provenance[i].memory_version > memory.current_version
+            || memory.provenance[i].source_kind.trim().is_empty() || memory.provenance[i].source_kind.len() > 64u64
+            || memory.provenance[i].metadata_json.len() > 65536u64
+        {
+            fail StoreError.InvalidArgument
+        }
+        if memory.provenance[i].source_ref is Option.Some { value } && value.len() > 4096u64 {
+            fail StoreError.InvalidArgument
+        }
+        if memory.provenance[i].source_label is Option.Some { value } && value.len() > 512u64 {
+            fail StoreError.InvalidArgument
+        }
+        let _ = try { std.json.Value.parse(memory.provenance[i].metadata_json)? } catch {
+            std.json.Bad { .. } => fail StoreError.InvalidArgument,
+        }
+    }
+}
+
+priv fn portable_memory(mut tx: sql.Tx, move record: MemoryRecord) -> PortableMemory
+    needs { sql.Db }
+    fails { sql.Error, StoreError }
+{
+    let record_id = record.memory_id.clone()
+    let version_rows = tx.query_as<MemoryVersion>(sql"
+        SELECT memory_id, version, content, summary, metadata_json,
+               recorded_at_ms, recorded_by_agent_id, change_reason
+        FROM memory_versions
+        WHERE memory_id = $record_id
+        ORDER BY version ASC
+    ")?;
+    let versions: Vec<PortableVersion> = version_rows.map(|v: MemoryVersion| -> PortableVersion {
+        PortableVersion {
+            version: v.version,
+            content: v.content.clone(),
+            summary: v.summary.clone(),
+            metadata_json: v.metadata_json.clone(),
+            recorded_at_ms: v.recorded_at_ms,
+            change_reason: v.change_reason.clone(),
+        }
+    })
+    let provenance_rows = tx.query_as<ProvenanceRecord>(sql"
+        SELECT provenance_id, memory_id, memory_version, source_kind, source_ref, source_label,
+               source_timestamp_ms, extraction_method, provider_name, provider_model,
+               metadata_json, created_at_ms
+        FROM provenance
+        WHERE memory_id = $record_id
+        ORDER BY memory_version ASC, provenance_id ASC
+    ")?;
+    let provenance: Vec<PortableProvenance> = provenance_rows.map(|p: ProvenanceRecord| -> PortableProvenance {
+        PortableProvenance {
+            memory_version: p.memory_version,
+            source_kind: p.source_kind.clone(),
+            source_ref: p.source_ref.clone(),
+            source_label: p.source_label.clone(),
+            source_timestamp_ms: p.source_timestamp_ms,
+            extraction_method: p.extraction_method.clone(),
+            provider_name: p.provider_name.clone(),
+            provider_model: p.provider_model.clone(),
+            metadata_json: p.metadata_json.clone(),
+            created_at_ms: p.created_at_ms,
+        }
+    })
+    let portable = PortableMemory {
+        memory_type: record.memory_type,
+        status: record.status,
+        content: record.content,
+        summary: record.summary,
+        current_version: record.current_version,
+        confidence: record.confidence,
+        importance: record.importance,
+        valid_from_ms: record.valid_from_ms,
+        valid_to_ms: record.valid_to_ms,
+        observed_at_ms: record.observed_at_ms,
+        created_at_ms: record.created_at_ms,
+        updated_at_ms: record.updated_at_ms,
+        expires_at_ms: record.expires_at_ms,
+        versions,
+        provenance,
+    }
+    validate_portable_memory(portable)?
+    portable
+}
+
+/// Export one authorized scope as deterministic JSON. Memory, version and provenance arrays are
+/// ordered by stable keys; volatile export timestamps and database-local IDs are omitted.
+pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
+    needs { sql.Db }
+    fails { sql.Error, StoreError }
+{
+    sql.tx(|mut tx: sql.Tx| {
+        let allowed = tx.scalar_opt<i64>(sql"
+            SELECT 1 FROM scope_access a
+            JOIN agents g ON g.agent_id = a.agent_id
+            WHERE a.scope_id = $scope_id AND a.agent_id = $actor_agent_id
+              AND a.can_read = 1 AND g.disabled_at_ms IS NULL
+        ")?;
+        if allowed.is_none() { fail StoreError.PermissionDenied }
+
+        let estimated_bytes = tx.scalar<i64>(sql"
+            SELECT COALESCE(SUM(
+                length(CAST(m.content AS BLOB)) + COALESCE(length(CAST(m.summary AS BLOB)), 0)
+                + COALESCE((
+                    SELECT SUM(
+                        length(CAST(v.content AS BLOB)) + COALESCE(length(CAST(v.summary AS BLOB)), 0)
+                        + length(CAST(v.metadata_json AS BLOB))
+                        + COALESCE(length(CAST(v.change_reason AS BLOB)), 0)
+                    ) FROM memory_versions v WHERE v.memory_id = m.memory_id
+                ), 0)
+                + COALESCE((
+                    SELECT SUM(
+                        length(CAST(p.source_kind AS BLOB)) + COALESCE(length(CAST(p.source_ref AS BLOB)), 0)
+                        + COALESCE(length(CAST(p.source_label AS BLOB)), 0)
+                        + COALESCE(length(CAST(p.extraction_method AS BLOB)), 0)
+                        + COALESCE(length(CAST(p.provider_name AS BLOB)), 0)
+                        + COALESCE(length(CAST(p.provider_model AS BLOB)), 0)
+                        + length(CAST(p.metadata_json AS BLOB))
+                    ) FROM provenance p WHERE p.memory_id = m.memory_id
+                ), 0)
+            ), 0)
+            FROM memories m
+            WHERE m.scope_id = $scope_id AND m.deleted_at_ms IS NULL
+        ")?;
+        if estimated_bytes > 16777216i64 { fail StoreError.InvalidArgument }
+
+        let records = tx.query_as<MemoryRecord>(sql"
+            SELECT memory_id, scope_id, created_by_agent_id, memory_type, status, content, summary,
+                   current_version, confidence, importance, valid_from_ms, valid_to_ms, observed_at_ms,
+                   created_at_ms, updated_at_ms, expires_at_ms
+            FROM memories
+            WHERE scope_id = $scope_id AND deleted_at_ms IS NULL
+            ORDER BY memory_id ASC
+            LIMIT 10001
+        ")?;
+        if records.len() > 10000u64 { fail StoreError.InvalidArgument }
+        let exported: Vec<PortableMemory> = Vec.new<PortableMemory>()
+        for i in 0..records.len() {
+            exported.push(portable_memory(mut tx, records[i].clone())?)
+        }
+        let payload = std.json.encode(ExportEnvelope {
+            format: "bloodory.scope-export",
+            schema_version: 1i64,
+            source_scope_id: scope_id.clone(),
+            memories: exported,
+        })
+        if payload.len() > 16777216u64 { fail StoreError.InvalidArgument }
+        payload
+    })?
+}
+
+/// Import a validated export into an existing writable scope. Database-local memory/provenance
+/// IDs and author identities are regenerated; version numbers, content, timestamps and lineage are
+/// preserved. The entire import is one transaction.
+pub fn import_scope(actor_agent_id: str, target_scope_id: str, payload: str) -> u64
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+    fails { sql.Error, StoreError, std.os.Errno }
+{
+    if payload.len() > 16777216u64 {
+        fail StoreError.InvalidArgument
+    }
+    let envelope = try { std.json.decode<ExportEnvelope>(payload)? } catch {
+        std.json.Bad { .. } => fail StoreError.InvalidArgument,
+    }
+    if envelope.format != "bloodory.scope-export" || envelope.schema_version != 1i64
+        || envelope.source_scope_id.trim().is_empty() || envelope.source_scope_id.len() > 256u64
+        || envelope.memories.len() > 10000u64
+    {
+        fail StoreError.InvalidArgument
+    }
+    for i in 0..envelope.memories.len() {
+        validate_portable_memory(envelope.memories[i])?
+    }
+
+    let operation_id = new_id()?
+    let imported_at = now_ms()
+    sql.tx_write(|mut tx: sql.Tx| {
+        let allowed = tx.scalar_opt<i64>(sql"
+            SELECT 1 FROM scope_access a
+            JOIN agents g ON g.agent_id = a.agent_id
+            WHERE a.scope_id = $target_scope_id AND a.agent_id = $actor_agent_id
+              AND a.can_write = 1 AND g.disabled_at_ms IS NULL
+        ")?;
+        if allowed.is_none() { fail StoreError.PermissionDenied }
+
+        let imported: u64 = 0u64
+        for memory in envelope.memories {
+            let memory_id = new_id()?
+            let event_id = new_id()?
+            let memory_type = memory.memory_type
+            let status = memory.status
+            let content = memory.content
+            let summary = memory.summary
+            let current_version = memory.current_version
+            let confidence = memory.confidence
+            let importance = memory.importance
+            let valid_from_ms = memory.valid_from_ms
+            let valid_to_ms = memory.valid_to_ms
+            let observed_at_ms = memory.observed_at_ms
+            let created_at_ms = memory.created_at_ms
+            let updated_at_ms = memory.updated_at_ms
+            let expires_at_ms = memory.expires_at_ms
+            let _ = tx.exec(sql"
+                INSERT INTO memories(
+                    memory_id, scope_id, created_by_agent_id, memory_type, status, content, summary,
+                    current_version, confidence, importance, valid_from_ms, valid_to_ms, observed_at_ms,
+                    created_at_ms, updated_at_ms, expires_at_ms
+                ) VALUES(
+                    $memory_id, $target_scope_id, $actor_agent_id, $memory_type, $status, $content, $summary,
+                    $current_version, $confidence, $importance, $valid_from_ms, $valid_to_ms, $observed_at_ms,
+                    $created_at_ms, $updated_at_ms, $expires_at_ms
+                )
+            ")?;
+            for v in memory.versions {
+                let version = v.version
+                let version_content = v.content
+                let version_summary = v.summary
+                let metadata_json = v.metadata_json
+                let recorded_at_ms = v.recorded_at_ms
+                let change_reason = v.change_reason
+                let _ = tx.exec(sql"
+                    INSERT INTO memory_versions(
+                        memory_id, version, content, summary, metadata_json, recorded_at_ms, recorded_by_agent_id, change_reason
+                    ) VALUES($memory_id, $version, $version_content, $version_summary, $metadata_json,
+                             $recorded_at_ms, $actor_agent_id, $change_reason)
+                ")?;
+            }
+            for p in memory.provenance {
+                let provenance_id = new_id()?
+                let memory_version = p.memory_version
+                let source_kind = p.source_kind
+                let source_ref = p.source_ref
+                let source_label = p.source_label
+                let source_timestamp_ms = p.source_timestamp_ms
+                let extraction_method = p.extraction_method
+                let provider_name = p.provider_name
+                let provider_model = p.provider_model
+                let metadata_json = p.metadata_json
+                let created_at_ms = p.created_at_ms
+                let _ = tx.exec(sql"
+                    INSERT INTO provenance(
+                        provenance_id, memory_id, memory_version, source_kind, source_ref, source_label,
+                        source_timestamp_ms, extraction_method, provider_name, provider_model, metadata_json, created_at_ms
+                    ) VALUES(
+                        $provenance_id, $memory_id, $memory_version, $source_kind, $source_ref, $source_label,
+                        $source_timestamp_ms, $extraction_method, $provider_name, $provider_model, $metadata_json, $created_at_ms
+                    )
+                ")?;
+            }
+            let _ = tx.exec(sql"
+                INSERT INTO audit_events(
+                    event_id, operation_id, actor_agent_id, scope_id, event_type, target_id,
+                    target_version, outcome, occurred_at_ms, metadata_json
+                ) VALUES($event_id, $operation_id, $actor_agent_id, $target_scope_id, 'memory.import',
+                         $memory_id, $current_version, 'success', $imported_at, '{}')
+            ")?;
+            imported += 1u64
+        }
+        imported
+    })?
+}

@@ -1,17 +1,17 @@
-/// Bloodory G0 feasibility package. Keep this package intentionally small until G0 passes.
+/// Bloodory G1 canonical store package. Keep the pinned Blood 0.0.22 toolchain.
 Package {
     name: "bloodory"
     src: "src"
     entry: "bloodory.main"
     toolchain: "0.0.22"
-    caps: [.Clock, .Fs, .Stdio]
-    test_caps: [.Clock, .Fs, .Env, .Scheduler]
+    caps: [.Clock, .Fs, .Stdio, .Random]
+    test_caps: [.Clock, .Fs, .Env, .Scheduler, .Random]
     deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "jsonrpc", source: .Blood }
     ]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
-        Grant { via: ["sql.sqlite", "sql"], caps: [.Clock] }
     ]
 }

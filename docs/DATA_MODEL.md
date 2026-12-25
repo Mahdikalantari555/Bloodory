@@ -1,6 +1,6 @@
 # Bloodory Data Model
 
-**Status:** Proposed schema — not yet migrated or executed  
+**Status:** G1 canonical store complete (2026-12-24)  
 **Date:** 2026-12-24
 
 This document defines the canonical relational model for the MVP. SQL snippets are illustrative design DDL, not a claim that the current Blood compiler or bsqlite accepts every statement exactly as written. Validate every migration against the pinned toolchain and bsqlite feature set.
@@ -20,7 +20,7 @@ Use opaque stable IDs (UUIDv7 or another documented sortable ID format). Do not 
 
 ## 2. Core entities
 
-- **Scope:** visibility boundary: instance, user, project, agent or session. Parent-child relationships allow policy inheritance, but inheritance must be explicit and tested. Default access is deny.
+- **Scope:** visibility boundary: instance, user, project, agent or session. G1 implements explicit per-scope grants; parent-child relationships do not implicitly inherit access. Default access is deny.
 - **Agent:** logical local caller identity. It is not a cryptographic credential. The interface adapter must establish which agent identity is making a request.
 - **Memory:** current projection of a memory item: type, content, scope, lifecycle status, current version, temporal fields and ranking metadata.
 - **MemoryVersion:** immutable snapshot of a memory at a point in recorded time. An update creates a new version instead of mutating history.
@@ -32,14 +32,13 @@ Use opaque stable IDs (UUIDv7 or another documented sortable ID format). Do not 
 
 ## 3. Proposed schema
 
-The following is conceptual SQLite DDL. It must be adapted and tested against the exact supported SQLite/FTS5 subset in the pinned bsqlite release.
+The following is the conceptual SQLite DDL. The pinned Blood 0.0.22 implementation is being adapted and tested against the supported bsqlite subset. The actual `sql.migrate` runner creates `schema_migrations(version, name, checksum)`; it does not store `applied_at_ms`.
 
 ~~~sql
 CREATE TABLE schema_migrations (
   version INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
   checksum TEXT NOT NULL,
-  applied_at_ms INTEGER NOT NULL
 );
 
 CREATE TABLE agents (
@@ -53,10 +52,24 @@ CREATE TABLE scopes (
   scope_id TEXT PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN ('instance','user','project','agent','session')),
   parent_scope_id TEXT REFERENCES scopes(scope_id),
-  owner_agent_id TEXT REFERENCES agents(agent_id),
+  owner_agent_id TEXT NOT NULL REFERENCES agents(agent_id),
   display_name TEXT NOT NULL,
   created_at_ms INTEGER NOT NULL,
   expires_at_ms INTEGER
+);
+
+
+CREATE TABLE scope_access (
+  scope_id TEXT NOT NULL REFERENCES scopes(scope_id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
+  can_read INTEGER NOT NULL CHECK (can_read IN (0,1)),
+  can_write INTEGER NOT NULL CHECK (can_write IN (0,1)),
+  can_admin INTEGER NOT NULL CHECK (can_admin IN (0,1)),
+  granted_at_ms INTEGER NOT NULL,
+  granted_by_agent_id TEXT NOT NULL REFERENCES agents(agent_id),
+  PRIMARY KEY(scope_id, agent_id),
+  CHECK (can_write = 0 OR can_read = 1),
+  CHECK (can_admin = 0 OR (can_read = 1 AND can_write = 1))
 );
 
 CREATE TABLE memories (
@@ -71,10 +84,10 @@ CREATE TABLE memories (
     status IN ('active','superseded','archived','expired','pending_review')
   ),
   content TEXT NOT NULL,
-  summary TEXT,
+  summary TEXT CHECK (summary IS NULL OR length(summary) <= 16384),
   current_version INTEGER NOT NULL,
-  confidence REAL,
-  importance REAL,
+  confidence REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+  importance REAL CHECK (importance IS NULL OR (importance >= 0 AND importance <= 1)),
   valid_from_ms INTEGER,
   valid_to_ms INTEGER,
   observed_at_ms INTEGER,
@@ -95,12 +108,12 @@ CREATE INDEX memories_expiry
 CREATE TABLE memory_versions (
   memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
   version INTEGER NOT NULL,
-  content TEXT NOT NULL,
-  summary TEXT,
-  metadata_json TEXT NOT NULL,
+  content TEXT NOT NULL CHECK (length(content) BETWEEN 1 AND 1000000),
+  summary TEXT CHECK (summary IS NULL OR length(summary) <= 16384),
+  metadata_json TEXT NOT NULL CHECK (length(metadata_json) <= 65536),
   recorded_at_ms INTEGER NOT NULL,
   recorded_by_agent_id TEXT REFERENCES agents(agent_id),
-  change_reason TEXT,
+  change_reason TEXT CHECK (change_reason IS NULL OR length(change_reason) <= 2048),
   PRIMARY KEY(memory_id, version)
 );
 
@@ -108,14 +121,14 @@ CREATE TABLE provenance (
   provenance_id TEXT PRIMARY KEY,
   memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
   memory_version INTEGER NOT NULL,
-  source_kind TEXT NOT NULL,
-  source_ref TEXT,
-  source_label TEXT,
+  source_kind TEXT NOT NULL CHECK (length(source_kind) BETWEEN 1 AND 64),
+  source_ref TEXT CHECK (source_ref IS NULL OR length(source_ref) <= 4096),
+  source_label TEXT CHECK (source_label IS NULL OR length(source_label) <= 512),
   source_timestamp_ms INTEGER,
   extraction_method TEXT,
   provider_name TEXT,
   provider_model TEXT,
-  metadata_json TEXT NOT NULL,
+  metadata_json TEXT NOT NULL CHECK (length(metadata_json) <= 65536),
   created_at_ms INTEGER NOT NULL,
   FOREIGN KEY(memory_id, memory_version)
     REFERENCES memory_versions(memory_id, version) ON DELETE CASCADE
@@ -283,3 +296,26 @@ Expired records may first become expired and later be physically purged by a det
 - conflict member version retention behavior;
 - exact cascade semantics for derived memories;
 - whether content encryption is required for the first public release.
+
+
+## 11. G1 implementation status
+
+The first G1 migration is implemented in `src/schema.blood` and uses Blood's built-in checksummed `sql.migrate` runner. The migration is numbered and immutable after it is accepted; subsequent schema changes must append a new migration.
+
+Schema v1 currently creates `agents`, `scopes`, `scope_access`, `memories`, `memory_versions`, `provenance` and `audit_events`. It includes foreign keys, type/status constraints, temporal interval checks and lookup indexes. Relation, conflict, index-job and embedding tables remain in the conceptual target schema and will be introduced with their implementing roadmap phases.
+
+Scope authorization is explicit per scope. The scope creator receives read/write/admin grants. Grant changes require an active administrator. The scope owner retains read/write/admin access and cannot be downgraded through the grant API. Parent-child relationships do not implicitly inherit access. Local agent IDs are logical identities, not authentication credentials.
+
+Implemented API surface:
+- `src/store.blood`: agent registration, scope creation, explicit read/write grants, remember/get/list/update, immutable version reads, provenance and content-free audit events;
+- `src/portable.blood`: deterministic `export_scope` and validated, transactional `import_scope`.
+
+G1 verification is complete on the pinned Blood 0.0.22 toolchain. The CI suite covers migration idempotency/checksum drift/rollback, relational constraints, scope isolation and owner protections, optimistic version conflicts, immutable history, malformed metadata, file-backed close/reopen, deterministic export, import round-trip and malformed-import rejection. The final CI run passed all 15 executed tests, `blood check`, `blood lint src` and the executable build.
+
+### Portable scope format v1
+
+The portable JSON envelope contains `format = "bloodory.scope-export"`, `schema_version = 1`, the source scope ID and an ordered array of current memory projections. Each memory contains its complete immutable version history and provenance rows. Memory order is by memory ID; versions are ascending; provenance is ordered by version and provenance ID. No export timestamp is added, so repeated exports of unchanged canonical state are byte-stable.
+
+Import targets an existing writable scope and validates the complete envelope before opening its write transaction. The payload is capped at 16 MiB, with limits on memory, version and provenance counts and per-field lengths. Import is atomic. Database-local memory/provenance IDs are regenerated, and original author identities are mapped to the importing actor because those identities may not exist in the destination database. Version numbers, content, metadata and source timestamps are preserved. Audit events record the import operation; audit history itself is not part of the portable memory snapshot.
+
+The v1 schema is the first released schema. Migration coverage therefore starts from an empty database; compatibility from an earlier released schema is not applicable yet.
