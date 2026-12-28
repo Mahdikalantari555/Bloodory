@@ -1,0 +1,674 @@
+namespace bloodory
+
+pub const DEFAULT_PORT: u16 = 47471u16
+pub const DEFAULT_SERVER_URL: str = "http://127.0.0.1:47471"
+pub const MAX_HTTP_BODY_BYTES: u64 = 2097152u64
+
+@derive(std.Json)
+pub struct ApiErrorBody {
+    pub code: str,
+    pub message: str,
+}
+
+@derive(Copy, std.Json)
+pub struct OkResp {
+    pub ok: bool,
+}
+
+@derive(std.Json)
+pub struct HealthResp {
+    pub ok: bool,
+    pub schema_version: i64,
+    pub engine_version: str,
+}
+
+@derive(std.Json)
+pub struct RegisterAgentReq {
+    pub display_name: str,
+}
+
+@derive(std.Json)
+pub struct ResolveAgentResp {
+    pub agent: Agent,
+}
+
+@derive(std.Json)
+pub struct CreateScopeReq {
+    pub actor_agent_id: str,
+    pub kind: str,
+    pub display_name: str,
+    pub parent_scope_id: Option<str> = .None,
+    pub expires_at_ms: Option<i64> = .None,
+}
+
+@derive(std.Json)
+pub struct GrantScopeReq {
+    pub actor_agent_id: str,
+    pub grantee_agent_id: str,
+    pub access: str,
+}
+
+@derive(std.Json)
+pub struct ProvenanceReq {
+    pub source_kind: str = "agent",
+    pub source_ref: Option<str> = .None,
+    pub source_label: Option<str> = .None,
+    pub source_timestamp_ms: Option<i64> = .None,
+    pub extraction_method: Option<str> = .Some("direct"),
+    pub provider_name: Option<str> = .None,
+    pub provider_model: Option<str> = .None,
+    pub metadata_json: str = "{}",
+}
+
+pub fn ProvenanceReq.to_input(p: ProvenanceReq) -> ProvenanceInput {
+    ProvenanceInput {
+        source_kind: p.source_kind.clone(),
+        source_ref: p.source_ref.clone(),
+        source_label: p.source_label.clone(),
+        source_timestamp_ms: p.source_timestamp_ms,
+        extraction_method: p.extraction_method.clone(),
+        provider_name: p.provider_name.clone(),
+        provider_model: p.provider_model.clone(),
+        metadata_json: p.metadata_json.clone(),
+    }
+}
+
+@derive(std.Json)
+pub struct RememberReq {
+    pub actor_agent_id: str,
+    pub scope_id: str,
+    pub memory_type: str = "semantic",
+    pub content: str,
+    pub summary: Option<str> = .None,
+    pub confidence: Option<f64> = .None,
+    pub importance: Option<f64> = .None,
+    pub valid_from_ms: Option<i64> = .None,
+    pub valid_to_ms: Option<i64> = .None,
+    pub observed_at_ms: Option<i64> = .None,
+    pub expires_at_ms: Option<i64> = .None,
+    pub metadata_json: str = "{}",
+    pub provenance: ProvenanceReq = ProvenanceReq {},
+    pub idempotency_key: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct UpdateMemoryReq {
+    pub actor_agent_id: str,
+    pub expected_version: i64,
+    pub content: str,
+    pub summary: Option<str> = .None,
+    pub metadata_json: str = "{}",
+    pub change_reason: Option<str> = .None,
+    pub provenance: ProvenanceReq = ProvenanceReq {},
+    pub status: Option<str> = .None,
+    pub confidence: Option<f64> = .None,
+    pub importance: Option<f64> = .None,
+    pub valid_from_ms: Option<i64> = .None,
+    pub valid_to_ms: Option<i64> = .None,
+    pub observed_at_ms: Option<i64> = .None,
+    pub expires_at_ms: Option<i64> = .None,
+    pub idempotency_key: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct RecallReq {
+    pub actor_agent_id: str,
+    pub query: str = "",
+    pub scope_ids: Vec<str> = [],
+    pub memory_types: Vec<str> = [],
+    pub statuses: Vec<str> = [],
+    pub valid_at_ms: Option<i64> = .None,
+    pub recorded_at_ms: Option<i64> = .None,
+    pub observed_from_ms: Option<i64> = .None,
+    pub observed_to_ms: Option<i64> = .None,
+    pub min_confidence: Option<f64> = .None,
+    pub min_importance: Option<f64> = .None,
+    pub include_expired: bool = false,
+    pub graph_depth: u64 = 0u64,
+    pub limit: u64 = 20u64,
+    pub explain: bool = false,
+}
+
+@derive(std.Json)
+pub struct RelateReq {
+    pub actor_agent_id: str,
+    pub from_memory_id: str,
+    pub to_memory_id: str,
+    pub relation_type: str,
+    pub weight: Option<f64> = .None,
+    pub metadata_json: str = "{}",
+}
+
+@derive(std.Json)
+pub struct ExportReq {
+    pub actor_agent_id: str,
+    pub scope_id: str,
+}
+
+@derive(std.Json)
+pub struct ExportResp {
+    pub payload: str,
+}
+
+@derive(std.Json)
+pub struct ImportReq {
+    pub actor_agent_id: str,
+    pub target_scope_id: str,
+    pub payload: str,
+}
+
+@derive(Copy, std.Json)
+pub struct ImportResp {
+    pub imported: u64,
+}
+
+@derive(Copy, std.Json)
+pub struct RebuildResp {
+    pub indexed_memories: i64,
+}
+
+priv const R_HEALTH: u32 = 1u32
+priv const R_STATUS: u32 = 2u32
+priv const R_LIST_AGENTS: u32 = 3u32
+priv const R_ADD_AGENT: u32 = 4u32
+priv const R_LIST_SCOPES: u32 = 5u32
+priv const R_CREATE_SCOPE: u32 = 6u32
+priv const R_GRANT_SCOPE: u32 = 7u32
+priv const R_REVOKE_SCOPE: u32 = 8u32
+priv const R_REMEMBER: u32 = 9u32
+priv const R_GET_MEMORY: u32 = 10u32
+priv const R_UPDATE_MEMORY: u32 = 11u32
+priv const R_FORGET_MEMORY: u32 = 12u32
+priv const R_RECALL: u32 = 13u32
+priv const R_RELATE: u32 = 14u32
+priv const R_LIST_RELATIONS: u32 = 15u32
+priv const R_REBUILD_INDEX: u32 = 16u32
+priv const R_EXPORT: u32 = 17u32
+priv const R_IMPORT: u32 = 18u32
+priv const R_LIST_MEMORIES: u32 = 19u32
+
+priv fn err_response(status: u16, code: str, message: str) -> http.Response {
+    http.Response.json<ApiErrorBody>(status, ApiErrorBody { code: code.clone(), message: message.clone() })
+}
+
+priv fn store_err_response(e: StoreError) -> http.Response {
+    match e {
+        .InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+        .NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+        .PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+        .VersionConflict { expected, actual } => err_response(
+            409u16,
+            "VERSION_CONFLICT",
+            "expected version $expected, actual version $actual",
+        ),
+    }
+}
+
+priv fn decode_body<T: std.Json>(req: http.Request) -> Result<T, http.Response> {
+    let raw_bytes = req.body_bytes()
+    if raw_bytes.len() > MAX_HTTP_BODY_BYTES {
+        return .Err(err_response(413u16, "PAYLOAD_TOO_LARGE", "request body exceeds 2 MiB limit"))
+    }
+    let body_str = match try std.text.from_utf8_slice(raw_bytes) {
+        .Ok(s) => s,
+        .Err(_) => return .Err(err_response(400u16, "INVALID_ARGUMENT", "request body must be valid UTF-8")),
+    }
+    match try std.json.decode<T>(body_str) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err(err_response(400u16, "INVALID_ARGUMENT", "malformed JSON request body")),
+    }
+}
+
+priv fn query_param(req: http.Request, key: str) -> Option<str> {
+    let q = match try std.text.from_utf8_slice(req.query()) {
+        .Ok(s) => s,
+        .Err(_) => return .None,
+    }
+    if q.is_empty() { return .None }
+    let parts = q.split("&")
+    let prefix = "${key}="
+    for i in 0..parts.len() {
+        if parts[i].starts_with(prefix) {
+            return .Some(parts[i][prefix.len()..parts[i].len()].clone())
+        }
+    }
+    .None
+}
+
+priv fn actor_from_req(req: http.Request) -> Option<str> {
+    if req.header("x-bloodory-agent") is .Some(h) && !h.trim().is_empty() {
+        return .Some(h.trim())
+    }
+    query_param(req, "actor")
+}
+
+priv fn handle_remember(req: http.Request) -> http.Response
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+{
+    let body = match decode_body<RememberReq>(req) {
+        .Ok(b) => b,
+        .Err(r) => return r,
+    }
+    let .Some(mtype) = MemoryType.parse(body.memory_type) else {
+        return err_response(400u16, "INVALID_MEMORY_TYPE", "invalid memory_type (expected: episodic|semantic|procedural|working|temporal)")
+    }
+    let draft = MemoryDraft {
+        scope_id: body.scope_id,
+        memory_type: mtype,
+        content: body.content,
+        summary: body.summary,
+        confidence: body.confidence,
+        importance: body.importance,
+        valid_from_ms: body.valid_from_ms,
+        valid_to_ms: body.valid_to_ms,
+        observed_at_ms: body.observed_at_ms,
+        expires_at_ms: body.expires_at_ms,
+        metadata_json: body.metadata_json,
+        provenance: body.provenance.to_input(),
+        idempotency_key: body.idempotency_key,
+    }
+    try {
+        http.Response.json<MemoryReceipt>(201u16, remember(body.actor_agent_id, draft)?)
+    } catch {
+        StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+        StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+        StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+        StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+        sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+        std.os.Errno { .. } => err_response(500u16, "INTERNAL_ERROR", "system error"),
+    }
+}
+
+priv fn handle_update(req: http.Request, memory_id: str) -> http.Response
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+{
+    let body = match decode_body<UpdateMemoryReq>(req) {
+        .Ok(b) => b,
+        .Err(r) => return r,
+    }
+    let status_opt: Option<MemoryStatus> = match body.status {
+        .Some(raw) => match MemoryStatus.parse(raw) {
+            .Some(s) => .Some(s),
+            .None => return err_response(400u16, "INVALID_ARGUMENT", "invalid status (expected: active|superseded|archived|expired|pending_review)"),
+        },
+        .None => .None,
+    }
+    let upd = MemoryUpdate {
+        content: body.content,
+        summary: body.summary,
+        metadata_json: body.metadata_json,
+        change_reason: body.change_reason,
+        provenance: body.provenance.to_input(),
+        status: status_opt,
+        confidence: body.confidence,
+        importance: body.importance,
+        valid_from_ms: body.valid_from_ms,
+        valid_to_ms: body.valid_to_ms,
+        observed_at_ms: body.observed_at_ms,
+        expires_at_ms: body.expires_at_ms,
+        idempotency_key: body.idempotency_key,
+    }
+    try {
+        http.Response.json<MemoryReceipt>(200u16, update_memory(body.actor_agent_id, memory_id, body.expected_version, upd)?)
+    } catch {
+        StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+        StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+        StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+        StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+        sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+        std.os.Errno { .. } => err_response(500u16, "INTERNAL_ERROR", "system error"),
+    }
+}
+
+/// Loopback HTTP application layer backed by the provided `sql.Db`.
+pub layer BloodoryApp: http.App needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/v1/health", R_HEALTH)?
+        b.add(.Get, "/v1/status", R_STATUS)?
+        b.add(.Get, "/v1/agents", R_LIST_AGENTS)?
+        b.add(.Post, "/v1/agents", R_ADD_AGENT)?
+        b.add(.Get, "/v1/scopes", R_LIST_SCOPES)?
+        b.add(.Post, "/v1/scopes", R_CREATE_SCOPE)?
+        b.add(.Post, "/v1/scopes/{id}/grants", R_GRANT_SCOPE)?
+        b.add(.Delete, "/v1/scopes/{id}/grants/{agent_id}", R_REVOKE_SCOPE)?
+        b.add(.Post, "/v1/memories", R_REMEMBER)?
+        b.add(.Get, "/v1/memories", R_LIST_MEMORIES)?
+        b.add(.Get, "/v1/memories/{id}", R_GET_MEMORY)?
+        b.add(.Patch, "/v1/memories/{id}", R_UPDATE_MEMORY)?
+        b.add(.Delete, "/v1/memories/{id}", R_FORGET_MEMORY)?
+        b.add(.Post, "/v1/recall", R_RECALL)?
+        b.add(.Post, "/v1/relations", R_RELATE)?
+        b.add(.Get, "/v1/memories/{id}/relations", R_LIST_RELATIONS)?
+        b.add(.Post, "/v1/index/rebuild", R_REBUILD_INDEX)?
+        b.add(.Post, "/v1/export", R_EXPORT)?
+        b.add(.Post, "/v1/import", R_IMPORT)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match req.route_id() {
+            R_HEALTH => match try schema_version() {
+                .Ok(v) => http.Response.json<HealthResp>(200u16, HealthResp { ok: true, schema_version: v, engine_version: "0.2.0" }),
+                .Err(_) => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+            },
+            R_STATUS => match try storage_status() {
+                .Ok(s) => http.Response.json<StorageStatus>(200u16, s),
+                .Err(_) => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+            },
+            R_LIST_AGENTS => match try list_agents() {
+                .Ok(a) => http.Response.json<Vec<Agent>>(200u16, a),
+                .Err(_) => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+            },
+            R_ADD_AGENT => {
+                let body = match decode_body<RegisterAgentReq>(req) { .Ok(b) => b, .Err(r) => return r }
+                try {
+                    http.Response.json<Agent>(201u16, register_agent(body.display_name)?)
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                    std.os.Errno { .. } => err_response(500u16, "INTERNAL_ERROR", "system error"),
+                }
+            },
+            R_LIST_SCOPES => {
+                let .Some(actor) = actor_from_req(req) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing X-Bloodory-Agent header or actor query param")
+                }
+                match try list_scopes(actor) {
+                    .Ok(s) => http.Response.json<Vec<Scope>>(200u16, s),
+                    .Err(_) => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                }
+            },
+            R_CREATE_SCOPE => {
+                let body = match decode_body<CreateScopeReq>(req) { .Ok(b) => b, .Err(r) => return r }
+                let .Some(kind) = ScopeKind.parse(body.kind) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "invalid scope kind (expected: instance|user|project|agent|session)")
+                }
+                try {
+                    http.Response.json<Scope>(201u16, create_scope(body.actor_agent_id, kind, body.display_name, body.parent_scope_id, body.expires_at_ms)?)
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                    std.os.Errno { .. } => err_response(500u16, "INTERNAL_ERROR", "system error"),
+                }
+            },
+            R_GRANT_SCOPE => {
+                let .Some(scope_id) = req.param(0u64) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing scope id")
+                }
+                let body = match decode_body<GrantScopeReq>(req) { .Ok(b) => b, .Err(r) => return r }
+                let .Some(access) = ScopeAccess.parse(body.access) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "access must be ro or rw")
+                }
+                try {
+                    grant_scope_access(body.actor_agent_id, scope_id, body.grantee_agent_id, access)?
+                    http.Response.json<OkResp>(200u16, OkResp { ok: true })
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                    std.os.Errno { .. } => err_response(500u16, "INTERNAL_ERROR", "system error"),
+                }
+            },
+            R_REVOKE_SCOPE => {
+                let .Some(scope_id) = req.param(0u64) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing scope id")
+                }
+                let .Some(grantee) = req.param(1u64) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing agent id")
+                }
+                let .Some(actor) = actor_from_req(req) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing X-Bloodory-Agent header or actor query param")
+                }
+                try {
+                    revoke_scope_access(actor, scope_id, grantee)?
+                    http.Response.json<OkResp>(200u16, OkResp { ok: true })
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                    std.os.Errno { .. } => err_response(500u16, "INTERNAL_ERROR", "system error"),
+                }
+            },
+            R_REMEMBER => handle_remember(req),
+            R_LIST_MEMORIES => {
+                let .Some(actor) = actor_from_req(req) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing X-Bloodory-Agent header or actor query param")
+                }
+                let .Some(scope_id) = query_param(req, "scope_id") else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing scope_id query param")
+                }
+                let limit: u64 = match query_param(req, "limit") {
+                    .Some(raw) => {
+                        let parsed: Option<u64> = try std.num.parse_u64(raw)
+                        match parsed {
+                            .Some(n) => n,
+                            .None => return err_response(400u16, "INVALID_ARGUMENT", "invalid limit"),
+                        }
+                    },
+                    .None => 50u64,
+                }
+                try {
+                    http.Response.json<Vec<MemoryRecord>>(200u16, list_memories(actor, scope_id, limit)?)
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                }
+            },
+            R_GET_MEMORY => {
+                let .Some(memory_id) = req.param(0u64) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing memory id")
+                }
+                let .Some(actor) = actor_from_req(req) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing X-Bloodory-Agent header or actor query param")
+                }
+                let ver_opt: Option<i64> = match query_param(req, "version") {
+                    .Some(raw) => {
+                        let pv: Option<i64> = try std.num.parse_i64(raw)
+                        match pv {
+                            .Some(v) => .Some(v),
+                            .None => return err_response(400u16, "INVALID_ARGUMENT", "invalid version"),
+                        }
+                    },
+                    .None => .None,
+                }
+                match try get_memory_detail(actor, memory_id, ver_opt) {
+                    .Ok(.Some(detail)) => http.Response.json<MemoryDetail>(200u16, detail),
+                    .Ok(.None) => err_response(404u16, "NOT_FOUND", "memory not found"),
+                    .Err(_) => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                }
+            },
+            R_UPDATE_MEMORY => {
+                let .Some(memory_id) = req.param(0u64) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing memory id")
+                }
+                handle_update(req, memory_id)
+            },
+            R_FORGET_MEMORY => {
+                let .Some(memory_id) = req.param(0u64) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing memory id")
+                }
+                let .Some(actor) = actor_from_req(req) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing X-Bloodory-Agent header or actor query param")
+                }
+                try {
+                    http.Response.json<ForgetReceipt>(200u16, forget_memory(actor, memory_id)?)
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                    std.os.Errno { .. } => err_response(500u16, "INTERNAL_ERROR", "system error"),
+                }
+            },
+            R_RECALL => {
+                let body = match decode_body<RecallReq>(req) { .Ok(b) => b, .Err(r) => return r }
+                let rq = RecallQuery {
+                    query: body.query,
+                    scope_ids: body.scope_ids,
+                    memory_types: body.memory_types,
+                    statuses: body.statuses,
+                    valid_at_ms: body.valid_at_ms,
+                    recorded_at_ms: body.recorded_at_ms,
+                    observed_from_ms: body.observed_from_ms,
+                    observed_to_ms: body.observed_to_ms,
+                    min_confidence: body.min_confidence,
+                    min_importance: body.min_importance,
+                    include_expired: body.include_expired,
+                    graph_depth: body.graph_depth,
+                    limit: body.limit,
+                    explain: body.explain,
+                }
+                try {
+                    http.Response.json<RecallResult>(200u16, recall(body.actor_agent_id, rq)?)
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                }
+            },
+            R_RELATE => {
+                let body = match decode_body<RelateReq>(req) { .Ok(b) => b, .Err(r) => return r }
+                let .Some(rtype) = RelationType.parse(body.relation_type) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "invalid relation_type (expected: supports|contradicts|derived_from|supersedes|related_to|references)")
+                }
+                try {
+                    http.Response.json<RelationRecord>(201u16, create_relation(
+                        body.actor_agent_id,
+                        body.from_memory_id,
+                        body.to_memory_id,
+                        rtype,
+                        body.weight,
+                        body.metadata_json,
+                    )?)
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                    std.os.Errno { .. } => err_response(500u16, "INTERNAL_ERROR", "system error"),
+                }
+            },
+            R_LIST_RELATIONS => {
+                let .Some(memory_id) = req.param(0u64) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing memory id")
+                }
+                let .Some(actor) = actor_from_req(req) else {
+                    return err_response(400u16, "INVALID_ARGUMENT", "missing X-Bloodory-Agent header or actor query param")
+                }
+                match try list_relations(actor, memory_id) {
+                    .Ok(rels) => http.Response.json<Vec<RelationRecord>>(200u16, rels),
+                    .Err(_) => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                }
+            },
+            R_REBUILD_INDEX => match try rebuild_fts_index() {
+                .Ok(n) => http.Response.json<RebuildResp>(200u16, RebuildResp { indexed_memories: n }),
+                .Err(_) => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+            },
+            R_EXPORT => {
+                let body = match decode_body<ExportReq>(req) { .Ok(b) => b, .Err(r) => return r }
+                try {
+                    http.Response.json<ExportResp>(200u16, ExportResp { payload: export_scope(body.actor_agent_id, body.scope_id)? })
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                }
+            },
+            R_IMPORT => {
+                let body = match decode_body<ImportReq>(req) { .Ok(b) => b, .Err(r) => return r }
+                try {
+                    http.Response.json<ImportResp>(200u16, ImportResp { imported: import_scope(body.actor_agent_id, body.target_scope_id, body.payload)? })
+                } catch {
+                    StoreError.InvalidArgument => err_response(400u16, "INVALID_ARGUMENT", "invalid argument"),
+                    StoreError.NotFound => err_response(404u16, "NOT_FOUND", "not found"),
+                    StoreError.PermissionDenied => err_response(403u16, "PERMISSION_DENIED", "permission denied"),
+                    StoreError.VersionConflict { expected, actual } => err_response(409u16, "VERSION_CONFLICT", "expected version $expected, actual version $actual"),
+                    sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => err_response(500u16, "INTERNAL_ERROR", "storage error"),
+                    std.os.Errno { .. } => err_response(500u16, "INTERNAL_ERROR", "system error"),
+                }
+            },
+            _ => err_response(404u16, "NOT_FOUND", "route not found"),
+        }
+    }
+}
+
+/// Start the loopback-only (`127.0.0.1`) Bloodory HTTP daemon owning the SQLite writer.
+pub fn serve_loopback(db_path: str, port: u16)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Stdio }
+    fails { sql.Error, std.sys.IoError, http.RouteConflict }
+{
+    provide { sql.sqlite.Open(db_path, .{ readers: 2u64 }) } {
+        let applied = init_storage()?
+        std.sys.Stdio.eprintln("bloodory daemon listening on http://127.0.0.1:$port (applied $applied migration(s))")
+        provide { BloodoryApp } {
+            let options = http.ServeOptions {
+                addr: http.LOOPBACK,
+                config: http.Config { max_body: MAX_HTTP_BODY_BYTES },
+            }
+            http.serve_with(port, options, { _ => .Continue })?
+        }
+    }
+}
+
+/// Send one HTTP request to a loopback Bloodory daemon and return the UTF-8 response body.
+/// Refuses non-loopback base URLs to prevent accidental cleartext transmission over the network.
+pub fn validate_loopback_url(base_url: str) -> str fails { StoreError } {
+    let trimmed = base_url.trim()
+    let ok = trimmed.starts_with("http://127.0.0.1:")
+        || trimmed == "http://127.0.0.1"
+        || trimmed.starts_with("http://localhost:")
+        || trimmed == "http://localhost"
+        || trimmed.starts_with("http://[::1]:")
+    if !ok { fail StoreError.InvalidArgument }
+    if trimmed.ends_with("/") {
+        trimmed[0..trimmed.len() - 1u64].clone()
+    } else {
+        trimmed.clone()
+    }
+}
+
+pub fn remote_request(
+    method: http.Method,
+    url: str,
+    actor_header: Option<str>,
+    json_body: Option<str>,
+) -> (u16, str)
+    needs { http.Client }
+    fails { http.ClientError, std.Malformed }
+{
+    let req = http.ClientRequest.new(method, url)
+        .with_timeout(http.ClientTimeout { connect_ms: 3000u64, headers_ms: 10000u64, total_ms: 15000u64, idle_ms: 10000u64 })
+        .with_max_response_bytes(4194304u64)
+    let req2 = match actor_header {
+        .Some(a) => match try req.with_header("x-bloodory-agent", a) {
+            .Ok(r) => r,
+            .Err(_) => fail std.Malformed { at: 0u64 },
+        },
+        .None => req,
+    }
+    let req3 = match json_body {
+        .Some(body) => req2.with_json_body(body),
+        .None => req2,
+    }
+    let resp = http.Client.execute(req3)?
+    let text = std.text.from_utf8_slice(resp.body.view_of())?
+    (resp.status, text)
+}

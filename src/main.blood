@@ -1,6 +1,12 @@
 namespace bloodory
 
-/// Minimal package executable. G1 exposes the canonical store as native Blood APIs; adapters are added in later phases.
+/// Bloodory CLI, loopback HTTP daemon, and MCP stdio server entry point.
 pub fn main() -> u8 {
-    0
+    provide {
+        std.sys.Host,
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+    } {
+        run_cli(std.os.args().view_of())
+    }
 }

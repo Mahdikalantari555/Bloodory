@@ -1,0 +1,317 @@
+namespace bloodory
+
+priv fn prov(move label: str) -> ProvenanceInput {
+    ProvenanceInput {
+        source_kind: "test",
+        source_ref: .None,
+        source_label: .Some(label),
+        source_timestamp_ms: .None,
+        extraction_method: .Some("direct"),
+        provider_name: .None,
+        provider_model: .None,
+        metadata_json: "{}",
+    }
+}
+
+priv fn draft_for(scope_id: str, content: str, summary: Option<str> = .None) -> MemoryDraft {
+    MemoryDraft {
+        scope_id: scope_id.clone(),
+        memory_type: .Semantic,
+        content: content.clone(),
+        summary: summary.clone(),
+        confidence: .Some(0.9),
+        importance: .Some(0.8),
+        valid_from_ms: .None,
+        valid_to_ms: .None,
+        observed_at_ms: .None,
+        expires_at_ms: .None,
+        metadata_json: "{}",
+        provenance: prov("fixture"),
+    }
+}
+
+test "G2: audit events reject delete and owner grant logs noop" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        migrate()?
+        let owner = register_agent("owner")?
+        let scope = create_scope(owner.agent_id, .Project, "proj", .None, .None)?
+        grant_scope_access(owner.agent_id, scope.scope_id, owner.agent_id, .ReadOnly)?
+        let noop_count = sql.scalar<i64>(
+            "SELECT count(*) FROM audit_events WHERE event_type = 'scope.access_grant' AND outcome = 'noop'",
+            [],
+        )?
+        assert noop_count == 1i64
+        let del = try sql.exec("DELETE FROM audit_events", [])
+        assert del is .Err(_)
+    }
+}
+
+test "G2: idempotency keys deduplicate remember and update retries" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        migrate()?
+        let agent = register_agent("writer")?
+        let scope = create_scope(agent.agent_id, .Project, "idem", .None, .None)?
+        let d1 = draft_for(scope.scope_id, "idempotent fact")
+        d1.idempotency_key = .Some("req-1")
+        let d2 = draft_for(scope.scope_id, "idempotent fact retry")
+        d2.idempotency_key = .Some("req-1")
+        let r1 = remember(agent.agent_id, d1)?
+        let r2 = remember(agent.agent_id, d2)?
+        assert r1 == r2
+        assert list_memories(agent.agent_id, scope.scope_id, 10u64)?.len() == 1u64
+
+        let u1 = MemoryUpdate {
+            content: "updated fact",
+            summary: .None,
+            metadata_json: "{}",
+            change_reason: .Some("edit"),
+            provenance: prov("upd"),
+            idempotency_key: .Some("upd-1"),
+        }
+        let u2 = MemoryUpdate {
+            content: "updated fact retry",
+            summary: .None,
+            metadata_json: "{}",
+            change_reason: .Some("edit"),
+            provenance: prov("upd"),
+            idempotency_key: .Some("upd-1"),
+        }
+        let ur1 = update_memory(agent.agent_id, r1.memory_id, 1i64, u1)?
+        let ur2 = update_memory(agent.agent_id, r1.memory_id, 1i64, u2)?
+        assert ur1 == ur2
+        assert ur1.version == 2i64
+    }
+}
+
+test "G2: admin helpers, revoke access, expiry enforcement, and forget cleans FTS5" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        migrate()?
+        let owner = register_agent("owner-agent")?
+        let guest = register_agent("guest-agent")?
+        assert list_agents()?.len() == 2u64
+        assert find_agent_by_name("owner-agent")? is .Some(_)
+
+        let scope = create_scope(owner.agent_id, .Project, "shared", .None, .None)?
+        grant_scope_access(owner.agent_id, scope.scope_id, guest.agent_id, .ReadOnly)?
+        assert list_scopes(guest.agent_id)?.len() == 1u64
+        assert list_scope_access(owner.agent_id, scope.scope_id)?.len() == 2u64
+
+        revoke_scope_access(owner.agent_id, scope.scope_id, guest.agent_id)?
+        assert list_scopes(guest.agent_id)?.len() == 0u64
+
+        // Owner cannot be revoked.
+        let revoke_owner_rejected: bool = try {
+            revoke_scope_access(owner.agent_id, scope.scope_id, owner.agent_id)?
+            false
+        } catch {
+            StoreError.InvalidArgument => true,
+            err => fail err,
+        }
+        assert revoke_owner_rejected
+
+        // Expired memory is hidden from reads and lists (Clock.Fixed is at epoch 0).
+        let expired_draft = draft_for(scope.scope_id, "ephemeral secret token")
+        expired_draft.expires_at_ms = .Some(0i64)
+        let exp_r = remember(owner.agent_id, expired_draft)?
+        assert get_memory(owner.agent_id, exp_r.memory_id)? is .None
+        assert list_memories(owner.agent_id, scope.scope_id, 10u64)?.len() == 0u64
+        let with_exp = list_memories_filtered(
+            owner.agent_id,
+            scope.scope_id,
+            ListFilter { include_expired: true, limit: 10u64 },
+        )?
+        assert with_exp.len() == 1u64
+
+        // Forget removes canonical row, versions, provenance, and FTS5 entry.
+        let live_r = remember(owner.agent_id, draft_for(scope.scope_id, "forgetme zebra lighthouse"))?
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM memories_fts WHERE memories_fts MATCH ?",
+            [sql.text("zebra")],
+        )? == 1i64
+        let receipt = forget_memory(owner.agent_id, live_r.memory_id)?
+        assert receipt.deleted_versions == 1i64
+        assert get_memory(owner.agent_id, live_r.memory_id)? is .None
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM memories_fts WHERE memories_fts MATCH ?",
+            [sql.text("zebra")],
+        )? == 0i64
+        assert sql.scalar<i64>(
+            "SELECT count(*) FROM audit_events WHERE event_type = 'memory.forget' AND target_id = ?",
+            [sql.text(live_r.memory_id)],
+        )? == 1i64
+    }
+}
+
+test "G3: update syncs FTS5, rebuild restores index, and hybrid recall enforces scope and time" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        migrate()?
+        let alice = register_agent("alice")?
+        let bob = register_agent("bob")?
+        let shared = create_scope(alice.agent_id, .Project, "shared-proj", .None, .None)?
+        let secret = create_scope(alice.agent_id, .Agent, "alice-private", .None, .None)?
+        grant_scope_access(alice.agent_id, shared.scope_id, bob.agent_id, .ReadOnly)?
+
+        let d1 = draft_for(shared.scope_id, "SQLite WAL guarantees durable local persistence", .Some("Persistence decision"))
+        d1.valid_from_ms = .Some(100i64)
+        d1.valid_to_ms = .Some(500i64)
+        let m1 = remember(alice.agent_id, d1)?
+
+        let m2 = remember(alice.agent_id, draft_for(shared.scope_id, "Checkpoint policy uses FULL synchronous mode"))?
+        let m_priv = remember(alice.agent_id, draft_for(secret.scope_id, "SQLite WAL private alpha key"))?
+
+        // Link m1 -> m2 and m1 -> m_priv (bob can see m1->m2, NEVER m1->m_priv).
+        let _ = create_relation(alice.agent_id, m1.memory_id, m2.memory_id, .Supports, .Some(0.9), "{}")?
+        let _ = create_relation(alice.agent_id, m1.memory_id, m_priv.memory_id, .References, .Some(1.0), "{}")?
+        assert list_relations(bob.agent_id, m1.memory_id)?.len() == 1u64
+        assert list_relations(alice.agent_id, m1.memory_id)?.len() == 2u64
+
+        let res = recall(bob.agent_id, RecallQuery {
+            query: "SQLite WAL! (\"unclosed\"",
+            graph_depth: 1u64,
+            limit: 10u64,
+            explain: true,
+        })?
+        assert res.hits.len() == 2u64
+        assert res.hits[0].memory.memory_id == m1.memory_id
+        assert res.hits[0].explanation is .Some(_)
+        assert res.hits[1].memory.memory_id == m2.memory_id
+        assert res.hits[1].matched_via.contains("graph")
+
+        // Valid-time filtering excludes m1 outside [100, 500].
+        let valid_out = recall(bob.agent_id, RecallQuery {
+            query: "SQLite WAL",
+            valid_at_ms: .Some(900i64),
+            limit: 10u64,
+        })?
+        assert valid_out.hits.len() == 0u64
+        let valid_in = recall(bob.agent_id, RecallQuery {
+            query: "SQLite WAL",
+            valid_at_ms: .Some(250i64),
+            limit: 10u64,
+        })?
+        assert valid_in.hits.len() == 1u64
+
+        // Updating m1 removes old term from FTS5 and indexes new term.
+        let _ = update_memory(alice.agent_id, m1.memory_id, 1i64, MemoryUpdate {
+            content: "Postgres MVCC replaces earlier storage note",
+            summary: .Some("Storage update"),
+            metadata_json: "{\"v\":2}",
+            change_reason: .Some("change"),
+            provenance: prov("revise"),
+            status: .Some(.PendingReview),
+        })?
+        assert recall(bob.agent_id, RecallQuery { query: "SQLite WAL", limit: 10u64 })?.hits.len() == 0u64
+        let pg = recall(bob.agent_id, RecallQuery { query: "Postgres MVCC", limit: 10u64 })?
+        assert pg.hits.len() == 1u64
+        assert pg.hits[0].memory.status == "pending_review"
+
+        // Rebuilding FTS5 restores equivalent searchability.
+        assert rebuild_fts_index()? == 3i64
+        assert recall(bob.agent_id, RecallQuery { query: "Postgres MVCC", limit: 10u64 })?.hits.len() == 1u64
+
+        // Explicit unauthorized scope returns empty, never leaks.
+        let unauth = recall(bob.agent_id, RecallQuery {
+            query: "private",
+            scope_ids: [secret.scope_id],
+            limit: 10u64,
+        })?
+        assert unauth.hits.len() == 0u64
+    }
+}
+
+test "G3: Unicode/Persian recall matches ZWNJ, mixed queries, and Arabic Yeh/Kaf" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        migrate()?
+        let alice = register_agent("alice")?
+        let shared = create_scope(alice.agent_id, .Project, "fa-proj", .None, .None)?
+        let m_fa = remember(alice.agent_id, draft_for(
+            shared.scope_id,
+            "تصمیم معماری: حافظه مشترک بین آنتی‌گراویتی و اوپن‌کد روی پورت محلی",
+            .Some("معماری حافظه مشترک"),
+        ))?
+        let m_ar = remember(alice.agent_id, draft_for(
+            shared.scope_id,
+            "تنظیمات كتابخانه و سيستم روی لینوکس",
+            .Some("کتابخانه عربی"),
+        ))?
+        let _ = remember(alice.agent_id, draft_for(
+            shared.scope_id,
+            "Completely unrelated English filler note about CSS margins",
+            .Some("css filler"),
+        ))?
+
+        let fa_hits = recall(alice.agent_id, RecallQuery { query: "حافظه مشترک", limit: 10u64, explain: true })?
+        assert fa_hits.ranking_version == "hybrid-v2"
+        assert fa_hits.hits.len() == 1u64
+        assert fa_hits.hits[0].memory.memory_id == m_fa.memory_id
+        assert fa_hits.hits[0].matched_via.contains("lexical")
+
+        let zwnj_hits = recall(alice.agent_id, RecallQuery { query: "آنتی‌گراویتی", limit: 10u64 })?
+        assert zwnj_hits.hits.len() == 1u64
+        assert zwnj_hits.hits[0].memory.memory_id == m_fa.memory_id
+
+        let mixed_hits = recall(alice.agent_id, RecallQuery { query: "حافظه CSS", limit: 10u64 })?
+        assert mixed_hits.hits.len() == 2u64
+
+        // Persian Yeh/Kaf query finds Arabic Yeh/Kaf stored content.
+        let norm_hits = recall(alice.agent_id, RecallQuery { query: "کتابخانه سیستم", limit: 10u64 })?
+        assert norm_hits.hits.len() == 1u64
+        assert norm_hits.hits[0].memory.memory_id == m_ar.memory_id
+    }
+}
+
+test "G3: recall finds old needle beyond 500 filler rows and ranks rare terms by IDF" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        migrate()?
+        let alice = register_agent("alice")?
+        let shared = create_scope(alice.agent_id, .Project, "scale-proj", .None, .None)?
+        let needle = remember(alice.agent_id, draft_for(
+            shared.scope_id,
+            "Needle decision: deploy backend on Fedora with PostgreSQL 17 and WAL",
+            .Some("Deploy stack"),
+        ))?
+        for i in 0..520 {
+            let _ = remember(alice.agent_id, draft_for(
+                shared.scope_id,
+                "Routine filler note number $i about unrelated build logs and cache cleanup",
+                .Some("filler $i"),
+            ))?
+        }
+
+        let exact = recall(alice.agent_id, RecallQuery { query: "PostgreSQL Fedora", limit: 5u64, explain: true })?
+        assert exact.hits.len() == 1u64
+        assert exact.hits[0].memory.memory_id == needle.memory_id
+
+        // Rare term (PostgreSQL) combined with common term (note) must still rank needle #1.
+        let mixed = recall(alice.agent_id, RecallQuery { query: "PostgreSQL note", limit: 5u64, explain: true })?
+        assert mixed.hits.len() == 5u64
+        assert mixed.hits[0].memory.memory_id == needle.memory_id
+    }
+}
+
+test "G4: backup_database creates a standalone readable SQLite snapshot" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("bloodory_bak_")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let src = std.path.join(std.r#test.TempDir.path(dir), "src.db")
+        let dst = std.path.join(std.r#test.TempDir.path(dir), "bak.db")
+        let saved_id = ""
+        provide { sql.sqlite.Open(src, .{ readers: 1u64 }) } {
+            let _ = init_storage()?
+            let a = register_agent("archivist")?
+            let sc = create_scope(a.agent_id, .Project, "backup-proj", .None, .None)?
+            let rec = remember(a.agent_id, draft_for(sc.scope_id, "snapshot persistence check"))?
+            saved_id = rec.memory_id
+            backup_database(src, dst)?
+        }
+        provide { sql.sqlite.Open(dst, .{ readers: 1u64 }) } {
+            let _ = init_storage()?
+            let st = storage_status()?
+            assert st.memory_count == 1i64
+            assert st.schema_version == 2i64
+            let agents = list_agents()?
+            assert agents.len() == 1u64
+            assert get_memory(agents[0].agent_id, saved_id)? is .Some(_)
+        }
+    }
+}

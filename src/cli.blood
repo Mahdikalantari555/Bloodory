@@ -1,0 +1,376 @@
+namespace bloodory
+
+priv fn flag_value(args: [str], name: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == name && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+        let eq = "${name}="
+        if args[i].starts_with(eq) {
+            return .Some(args[i][eq.len()..args[i].len()].clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn has_flag(args: [str], name: str) -> bool {
+    for i in 0..args.len() {
+        if args[i] == name { return true }
+    }
+    false
+}
+
+priv fn default_db_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODORY_DB") is .Some(p) && !p.trim().is_empty() {
+        return p
+    }
+    if std.sys.Env.var("HOME") is .Some(h) && !h.trim().is_empty() {
+        return std.path.join(h, ".bloodory/bloodory.db")
+    }
+    "bloodory.db"
+}
+
+priv fn write_line(s: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("$s\n")?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodory: stdout write error"),
+    }
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    write_line("bloodory 0.2.0 — local-first, Blood-native shared agent memory engine")
+    write_line("")
+    write_line("Usage:")
+    write_line("  bloodory init [--db PATH]")
+    write_line("  bloodory doctor [--db PATH]")
+    write_line("  bloodory serve [--db PATH] [--port PORT]")
+    write_line("  bloodory mcp --agent ID [--server URL | --db PATH] [--default-scope SCOPE_ID]")
+    write_line("  bloodory agent add NAME [--db PATH]")
+    write_line("  bloodory agent list [--db PATH]")
+    write_line("  bloodory scope create --actor ID --kind KIND --name NAME [--parent ID] [--db PATH]")
+    write_line("  bloodory scope list --actor ID [--db PATH]")
+    write_line("  bloodory scope grant --actor ID --scope ID --grantee ID --access ro|rw [--db PATH]")
+    write_line("  bloodory scope revoke --actor ID --scope ID --grantee ID [--db PATH]")
+    write_line("  bloodory remember --actor ID --scope ID --content TEXT [--type TYPE] [--summary S] [--source-kind K] [--db PATH]")
+    write_line("  bloodory recall --actor ID --query Q [--scope ID] [--type TYPE] [--status S] [--valid-at MS] [--as-of MS] [--include-expired] [--limit N] [--depth D] [--explain] [--db PATH]")
+    write_line("  bloodory get --actor ID --id MEMORY_ID [--version N] [--db PATH]")
+    write_line("  bloodory update --actor ID --id MEMORY_ID --expected-version N --content TEXT [--status S] [--db PATH]")
+    write_line("  bloodory relate --actor ID --from ID --to ID --type REL [--db PATH]")
+    write_line("  bloodory forget --actor ID --id MEMORY_ID --confirm [--db PATH]")
+    write_line("  bloodory export --actor ID --scope ID [--out PATH] [--db PATH]")
+    write_line("  bloodory import --actor ID --scope ID --in PATH [--db PATH]")
+    write_line("  bloodory backup --out PATH [--db PATH]")
+    write_line("  bloodory index rebuild [--db PATH]")
+}
+
+priv fn ensure_parent_dir(db_path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    match try std.path.parent(db_path) {
+        .Ok(parent) => {
+            if !parent.is_empty() {
+                let exists = try { std.sys.Fs.exists(parent)? } catch { std.sys.IoError { .. } => false }
+                if !exists {
+                    try {
+                        std.sys.Fs.make_dir_all(parent)?
+                    } catch {
+                        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodory: could not create directory $parent"),
+                    }
+                }
+            }
+        }
+        .Err(_) => (),
+    }
+}
+
+priv fn run_with_db(db_path: str, cmd: str, sub: str, rest: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    ensure_parent_dir(db_path)
+    try {
+        provide { sql.sqlite.Open(db_path, .{ readers: 2u64 }) } {
+            let _ = init_storage()?
+            match cmd {
+                "init" => {
+                    let st = storage_status()?
+                    write_line(std.json.encode(st))
+                    0u8
+                },
+                "doctor" => {
+                    let st = storage_status()?
+                    let jm = sql.sqlite.Sqlite.pragma_str("journal_mode")?
+                    let syn = sql.sqlite.Sqlite.pragma_i64("synchronous")?
+                    let fk = sql.sqlite.Sqlite.pragma_i64("foreign_keys")?
+                    write_line(std.json.encode(st))
+                    std.sys.Stdio.eprintln("db=$db_path journal_mode=$jm synchronous=$syn foreign_keys=$fk")
+                    0u8
+                },
+                "agent" => match sub {
+                    "add" => {
+                        let name = flag_value(rest, "--name") ?? (if rest.len() > 0u64 && !rest[0].starts_with("--") { rest[0].clone() } else { "" })
+                        if name.is_empty() { std.sys.Stdio.eprintln("missing agent name"); return 2u8 }
+                        let a = register_agent(name)?
+                        write_line(std.json.encode(a))
+                        0u8
+                    },
+                    "list" => {
+                        let items = list_agents()?
+                        write_line(std.json.encode(items))
+                        0u8
+                    },
+                    _ => { std.sys.Stdio.eprintln("usage: bloodory agent add|list"); 2u8 },
+                },
+                "scope" => match sub {
+                    "create" => {
+                        let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                        let .Some(kind_raw) = flag_value(rest, "--kind") else { std.sys.Stdio.eprintln("missing --kind"); return 2u8 }
+                        let .Some(name) = flag_value(rest, "--name") else { std.sys.Stdio.eprintln("missing --name"); return 2u8 }
+                        let .Some(kind) = ScopeKind.parse(kind_raw) else { std.sys.Stdio.eprintln("invalid --kind (expected: instance|user|project|agent|session)"); return 2u8 }
+                        let parent = flag_value(rest, "--parent")
+                        let s = create_scope(actor, kind, name, parent, .None)?
+                        write_line(std.json.encode(s))
+                        0u8
+                    },
+                    "list" => {
+                        let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                        write_line(std.json.encode(list_scopes(actor)?))
+                        0u8
+                    },
+                    "grant" => {
+                        let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                        let .Some(scope_id) = flag_value(rest, "--scope") else { std.sys.Stdio.eprintln("missing --scope"); return 2u8 }
+                        let .Some(grantee) = flag_value(rest, "--grantee") else { std.sys.Stdio.eprintln("missing --grantee"); return 2u8 }
+                        let acc_raw = flag_value(rest, "--access") ?? "ro"
+                        let .Some(acc) = ScopeAccess.parse(acc_raw) else { std.sys.Stdio.eprintln("invalid --access (ro|rw)"); return 2u8 }
+                        grant_scope_access(actor, scope_id, grantee, acc)?
+                        write_line(std.json.encode(OkResp { ok: true }))
+                        0u8
+                    },
+                    "revoke" => {
+                        let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                        let .Some(scope_id) = flag_value(rest, "--scope") else { std.sys.Stdio.eprintln("missing --scope"); return 2u8 }
+                        let .Some(grantee) = flag_value(rest, "--grantee") else { std.sys.Stdio.eprintln("missing --grantee"); return 2u8 }
+                        revoke_scope_access(actor, scope_id, grantee)?
+                        write_line(std.json.encode(OkResp { ok: true }))
+                        0u8
+                    },
+                    _ => { std.sys.Stdio.eprintln("usage: bloodory scope create|list|grant|revoke"); 2u8 },
+                },
+                "remember" => {
+                    let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                    let .Some(scope_id) = flag_value(rest, "--scope") else { std.sys.Stdio.eprintln("missing --scope"); return 2u8 }
+                    let .Some(content) = flag_value(rest, "--content") else { std.sys.Stdio.eprintln("missing --content"); return 2u8 }
+                    let type_raw = flag_value(rest, "--type") ?? "semantic"
+                    let .Some(mtype) = MemoryType.parse(type_raw) else { std.sys.Stdio.eprintln("invalid --type (expected: episodic|semantic|procedural|working|temporal)"); return 2u8 }
+                    let draft = MemoryDraft {
+                        scope_id,
+                        memory_type: mtype,
+                        content,
+                        summary: flag_value(rest, "--summary"),
+                        confidence: .None,
+                        importance: .None,
+                        valid_from_ms: .None,
+                        valid_to_ms: .None,
+                        observed_at_ms: .None,
+                        expires_at_ms: .None,
+                        metadata_json: "{}",
+                        provenance: ProvenanceInput {
+                            source_kind: flag_value(rest, "--source-kind") ?? "cli",
+                            source_ref: flag_value(rest, "--source-ref"),
+                            source_label: flag_value(rest, "--source-label"),
+                            source_timestamp_ms: .None,
+                            extraction_method: .Some("direct"),
+                            provider_name: .None,
+                            provider_model: .None,
+                            metadata_json: "{}",
+                        },
+                        idempotency_key: flag_value(rest, "--idempotency-key"),
+                    }
+                    write_line(std.json.encode(remember(actor, draft)?))
+                    0u8
+                },
+                "recall" => {
+                    let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                    let query = flag_value(rest, "--query") ?? ""
+                    let scopes: Vec<str> = match flag_value(rest, "--scope") { .Some(s) => [s], .None => [] }
+                    let mtypes: Vec<str> = match flag_value(rest, "--type") { .Some(t) => [t], .None => [] }
+                    let statuses: Vec<str> = match flag_value(rest, "--status") { .Some(s) => [s], .None => [] }
+                    let valid_at: Option<i64> = match flag_value(rest, "--valid-at") { .Some(v) => .Some(std.num.parse_i64(v)?), .None => .None }
+                    let as_of: Option<i64> = match flag_value(rest, "--as-of") { .Some(v) => .Some(std.num.parse_i64(v)?), .None => .None }
+                    let limit = match flag_value(rest, "--limit") { .Some(n) => std.num.parse_u64(n)?, .None => 20u64 }
+                    let depth = match flag_value(rest, "--depth") { .Some(d) => std.num.parse_u64(d)?, .None => 0u64 }
+                    let res = recall(actor, RecallQuery {
+                        query,
+                        scope_ids: scopes,
+                        memory_types: mtypes,
+                        statuses,
+                        valid_at_ms: valid_at,
+                        recorded_at_ms: as_of,
+                        include_expired: has_flag(rest, "--include-expired"),
+                        graph_depth: depth,
+                        limit,
+                        explain: has_flag(rest, "--explain"),
+                    })?
+                    write_line(std.json.encode(res))
+                    0u8
+                },
+                "get" => {
+                    let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                    let .Some(id) = flag_value(rest, "--id") else { std.sys.Stdio.eprintln("missing --id"); return 2u8 }
+                    let ver: Option<i64> = match flag_value(rest, "--version") { .Some(v) => .Some(std.num.parse_i64(v)?), .None => .None }
+                    match get_memory_detail(actor, id, ver)? {
+                        .Some(d) => { write_line(std.json.encode(d)); 0u8 },
+                        .None => { std.sys.Stdio.eprintln("NOT_FOUND"); 3u8 },
+                    }
+                },
+                "update" => {
+                    let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                    let .Some(id) = flag_value(rest, "--id") else { std.sys.Stdio.eprintln("missing --id"); return 2u8 }
+                    let .Some(ev_raw) = flag_value(rest, "--expected-version") else { std.sys.Stdio.eprintln("missing --expected-version"); return 2u8 }
+                    let .Some(content) = flag_value(rest, "--content") else { std.sys.Stdio.eprintln("missing --content"); return 2u8 }
+                    let ev = std.num.parse_i64(ev_raw)?
+                    let st_opt: Option<MemoryStatus> = match flag_value(rest, "--status") {
+                        .Some(s) => match MemoryStatus.parse(s) { .Some(v) => .Some(v), .None => { std.sys.Stdio.eprintln("invalid --status (expected: active|superseded|archived|expired|pending_review)"); return 2u8 } },
+                        .None => .None,
+                    }
+                    let upd = MemoryUpdate {
+                        content,
+                        summary: flag_value(rest, "--summary"),
+                        metadata_json: "{}",
+                        change_reason: flag_value(rest, "--reason"),
+                        provenance: ProvenanceInput {
+                            source_kind: "cli",
+                            source_ref: .None,
+                            source_label: .None,
+                            source_timestamp_ms: .None,
+                            extraction_method: .Some("direct"),
+                            provider_name: .None,
+                            provider_model: .None,
+                            metadata_json: "{}",
+                        },
+                        status: st_opt,
+                    }
+                    write_line(std.json.encode(update_memory(actor, id, ev, upd)?))
+                    0u8
+                },
+                "relate" => {
+                    let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                    let .Some(from_id) = flag_value(rest, "--from") else { std.sys.Stdio.eprintln("missing --from"); return 2u8 }
+                    let .Some(to_id) = flag_value(rest, "--to") else { std.sys.Stdio.eprintln("missing --to"); return 2u8 }
+                    let .Some(rel_raw) = flag_value(rest, "--type") else { std.sys.Stdio.eprintln("missing --type"); return 2u8 }
+                    let .Some(rt) = RelationType.parse(rel_raw) else { std.sys.Stdio.eprintln("invalid --type (expected: supports|contradicts|derived_from|supersedes|related_to|references)"); return 2u8 }
+                    write_line(std.json.encode(create_relation(actor, from_id, to_id, rt, .None, "{}")?))
+                    0u8
+                },
+                "forget" => {
+                    let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                    let .Some(id) = flag_value(rest, "--id") else { std.sys.Stdio.eprintln("missing --id"); return 2u8 }
+                    if !has_flag(rest, "--confirm") { std.sys.Stdio.eprintln("destructive command requires --confirm"); return 2u8 }
+                    write_line(std.json.encode(forget_memory(actor, id)?))
+                    0u8
+                },
+                "export" => {
+                    let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                    let .Some(scope_id) = flag_value(rest, "--scope") else { std.sys.Stdio.eprintln("missing --scope"); return 2u8 }
+                    let payload = export_scope(actor, scope_id)?
+                    match flag_value(rest, "--out") {
+                        .Some(out_path) => { std.sys.write_text(out_path, payload)?; write_line(std.json.encode(OkResp { ok: true })) },
+                        .None => write_line(payload),
+                    }
+                    0u8
+                },
+                "import" => {
+                    let .Some(actor) = flag_value(rest, "--actor") else { std.sys.Stdio.eprintln("missing --actor"); return 2u8 }
+                    let .Some(scope_id) = flag_value(rest, "--scope") else { std.sys.Stdio.eprintln("missing --scope"); return 2u8 }
+                    let .Some(in_path) = flag_value(rest, "--in") else { std.sys.Stdio.eprintln("missing --in"); return 2u8 }
+                    let payload = std.sys.Fs.read_text(in_path)?
+                    let n = import_scope(actor, scope_id, payload)?
+                    write_line(std.json.encode(ImportResp { imported: n }))
+                    0u8
+                },
+                "backup" => {
+                    let .Some(out_path) = flag_value(rest, "--out") else { std.sys.Stdio.eprintln("missing --out"); return 2u8 }
+                    let exists = try { std.sys.Fs.exists(out_path)? } catch { std.sys.IoError { .. } => false }
+                    if exists { std.sys.Stdio.eprintln("backup destination already exists: $out_path"); return 2u8 }
+                    ensure_parent_dir(out_path)
+                    backup_database(db_path, out_path)?
+                    write_line(std.json.encode(OkResp { ok: true }))
+                    0u8
+                },
+                "index" => match sub {
+                    "rebuild" => {
+                        let n = rebuild_fts_index()?
+                        write_line(std.json.encode(RebuildResp { indexed_memories: n }))
+                        0u8
+                    },
+                    _ => { std.sys.Stdio.eprintln("usage: bloodory index rebuild"); 2u8 },
+                },
+                _ => { print_usage(); 2u8 },
+            }
+        }
+    } catch {
+        StoreError.InvalidArgument => { std.sys.Stdio.eprintln("INVALID_ARGUMENT"); 2u8 }
+        StoreError.NotFound => { std.sys.Stdio.eprintln("NOT_FOUND"); 3u8 }
+        StoreError.PermissionDenied => { std.sys.Stdio.eprintln("PERMISSION_DENIED"); 4u8 }
+        StoreError.VersionConflict { expected, actual } => {
+            std.sys.Stdio.eprintln("VERSION_CONFLICT expected=$expected actual=$actual")
+            5u8
+        }
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("IO_ERROR"); 1u8 }
+        std.os.Errno { .. } => { std.sys.Stdio.eprintln("OS_ERROR"); 1u8 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("INVALID_ARGUMENT"); 2u8 }
+        std.Overflow { .. } => { std.sys.Stdio.eprintln("INVALID_ARGUMENT"); 2u8 }
+        _ => { std.sys.Stdio.eprintln("STORAGE_ERROR"); 6u8 }
+    }
+}
+
+pub fn run_cli(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, http.Client }
+{
+    if args.len() == 0u64 || has_flag(args, "--help") || has_flag(args, "-h") {
+        print_usage()
+        return 0u8
+    }
+    let cmd = args[0]
+    let sub = if args.len() > 1u64 && !args[1].starts_with("--") { args[1] } else { "" }
+    let rest_start: u64 = if !sub.is_empty() && (cmd == "agent" || cmd == "scope" || cmd == "index") { 2u64 } else { 1u64 }
+    let rest = args[rest_start..args.len()]
+    let db_path = flag_value(args, "--db") ?? default_db_path()
+
+    if cmd == "serve" {
+        ensure_parent_dir(db_path)
+        let port: u16 = match flag_value(args, "--port") {
+            .Some(raw) => {
+                let p_opt: Option<u64> = try std.num.parse_u64(raw)
+                match p_opt {
+                    .Some(p) if p > 0u64 && p <= 65535u64 => p.to_u16(),
+                    _ => { std.sys.Stdio.eprintln("invalid --port"); return 2u8 },
+                }
+            },
+            .None => DEFAULT_PORT,
+        }
+        return try {
+            serve_loopback(db_path, port)?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("failed to bind loopback HTTP listener"); 1u8 }
+            _ => { std.sys.Stdio.eprintln("failed to start bloodory daemon"); 6u8 }
+        }
+    }
+
+    if cmd == "mcp" {
+        let .Some(agent_id) = flag_value(args, "--agent") else {
+            std.sys.Stdio.eprintln("missing --agent ID")
+            return 2u8
+        }
+        let default_scope = flag_value(args, "--default-scope")
+        if flag_value(args, "--server") is .Some(server_url) {
+            return run_mcp_remote(server_url, agent_id, default_scope)
+        }
+        ensure_parent_dir(db_path)
+        return run_mcp_local(db_path, agent_id, default_scope)
+    }
+
+    run_with_db(db_path, cmd, sub, rest)
+}
