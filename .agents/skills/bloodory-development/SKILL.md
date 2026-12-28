@@ -29,7 +29,7 @@ Do not silently expand scope. MVP memory classes are episodic, semantic, procedu
 
 ## Blood toolchain
 
-- Use the exact version pinned by the repository and CI. The current bootstrap baseline is Blood `0.0.22`; do not upgrade it casually.
+- Use the exact version pinned by the repository and CI. The current pinned baseline is Blood `0.0.25` (upgraded from G0/G1's `0.0.22` because `0.0.25` enforces a minimum checkout pin of `0.0.24`); do not upgrade it casually.
 - CI installs the official release through the official installer, which verifies the release SHA-256 manifest.
 - GitHub Actions caches `~/.blood` (compiler plus matching `std-store`) by OS, architecture, and exact Blood version.
 - GitHub Actions separately caches the repository's `.blood/store` and `.blood/store-main` analysis/test stores. Its key includes the Blood version and hashes of manifests, lockfile, and Blood sources; a version-scoped restore prefix allows reuse after source edits.
@@ -80,14 +80,8 @@ The official Blood skill notes that `blood test` is selective and may not cover 
 - Never force-push or rewrite shared history.
 - Report what is implemented, tested, committed, pushed, and still blocked separately.
 
-## Current starting milestone
+## Current repository state (2026-12-28)
 
-The repository begins as a specification-only project. The first implementation milestone is **Phase 0 / G0 Blood feasibility**:
-- verify the pinned compiler and project bootstrap;
-- validate the actual Blood SQL/SQLite API;
-- prove in-memory and file-backed SQLite open/close/reopen;
-- verify transactions, parameterized CRUD, WAL behavior, and FTS5 create/index/query/delete;
-- verify JSON encode/decode and minimal JSON-RPC handling;
-- record compiler/package limitations and exact reproduction commands.
+G0 and G1 are complete and merged on `main`. On branch `feat/shared-memory-mvp`, the repository has been upgraded to Blood `0.0.25` with schema v2 (`relations`, `idempotency_keys`, `audit_events` delete guard, external-content `memories_fts`), G1 gap fixes (`init_storage`, admin/list/revoke helpers, expiry enforcement, bulk export), `forget_memory`, `create_relation`/`list_relations`, offline `backup_database`, hybrid-v2 `recall` (Unicode/Persian + IDF ranking over all authorized rows), a unified CLI, a loopback-only HTTP daemon (`127.0.0.1`), and an MCP stdio adapter (`pkg/mcp` + `mcp.stdio`).
 
-Do not start broad product implementation until the feasibility spike has evidence. If a critical capability is unsupported, document the gap and propose a narrow alternative without silently changing the product's Blood-first objective.
+Remaining work includes conflict cases, consolidation preview/apply, online daemon backup/restore, `import_scope` deduplication, semantic/vector retrieval, multi-process/crash fault injection, fuzzing, and larger benchmarks.

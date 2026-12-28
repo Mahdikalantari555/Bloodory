@@ -149,4 +149,4 @@ These are design goals, not verified competitive advantages. They must be demons
 
 ## 7. Research limitations
 
-This snapshot is based on repository documentation and package READMEs inspected on 2026-12-24. No Bloodory code has yet been implemented, compiled or benchmarked. Competitor descriptions are intentionally high-level; no exhaustive feature-by-feature benchmark was performed. Re-check source repositories and the official MCP specification before implementing protocol details or making comparative claims.
+This research snapshot began on 2026-12-24 before implementation. As of 2026-12-28, Bloodory runs on pinned Blood `0.0.25` with schema v2, hybrid `recall`, `forget`, `relate`, a CLI, a loopback HTTP daemon, and an MCP stdio server verified by unit/integration tests and live smoke tests. No comparative competitor benchmark has been run yet; re-check source repositories and the official MCP specification before making comparative claims.

@@ -1,7 +1,9 @@
 # Bloodory Roadmap and Verification Plan
 
-**Status:** MVP plan  
-**Date:** 2026-12-24
+**Status:** MVP plan — Blood `0.0.25`, G0/G1 complete; G2/G3/G4 vertical slice implemented on `feat/shared-memory-mvp` (2026-12-28)
+**Date:** 2026-12-28
+
+> **2026-12-28 update:** Upgraded toolchain pin from `0.0.22` to `0.0.25` (11 locked dependencies including `mcp`, `mcp.stdio`, `http`). Added schema v2 (`relations`, `idempotency_keys`, `audit_events` delete trigger, external-content `memories_fts`), `init_storage()`, admin/list/revoke helpers, expiry enforcement, bulk export, `forget_memory`, `create_relation`/`list_relations`, offline `backup_database`, hybrid-v2 `recall` (Unicode/Persian + IDF ranking across all authorized rows), unified CLI, loopback-only HTTP daemon (`/v1/*` on `127.0.0.1`), and MCP stdio adapter (`pkg/mcp` + `mcp.stdio`). Conflict cases, consolidation preview/apply, online daemon backup/restore, `import_scope` deduplication, and G5 hardening remain open.
 
 ## 1. Delivery strategy
 
