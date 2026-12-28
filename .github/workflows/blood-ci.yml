@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BLOOD_VERSION: "0.0.22"
+  BLOOD_VERSION: "0.0.25"
   BLOOD_CC: clang
 
 jobs:
@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location \
-            https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh \
+            https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh \
             --output /tmp/blood-install.sh
           sh /tmp/blood-install.sh --version "$BLOOD_VERSION"
 
@@ -126,7 +126,7 @@ jobs:
               echo
               if [[ -f package.blood ]]; then
                 echo "=== blood build ==="
-                blood build bloodory.main -o artifacts/bloodory-g1
+                blood build bloodory.main -o artifacts/bloodory
               fi
             else
               echo "No Blood package/workspace manifest yet; toolchain bootstrap verified."

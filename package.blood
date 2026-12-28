@@ -1,17 +1,23 @@
-/// Bloodory G1 canonical store package. Keep the pinned Blood 0.0.22 toolchain.
+/// Bloodory canonical memory store and shared-memory engine. Pinned to Blood 0.0.25.
 Package {
     name: "bloodory"
     src: "src"
     entry: "bloodory.main"
-    toolchain: "0.0.22"
-    caps: [.Clock, .Fs, .Stdio, .Random]
-    test_caps: [.Clock, .Fs, .Env, .Scheduler, .Random]
+    toolchain: "0.0.25"
+    caps: [.Clock, .Fs, .Stdio, .Env, .Random, .Net, .Process, .Scheduler]
+    test_caps: [.Clock, .Fs, .Env, .Stdio, .Random, .Net, .Scheduler]
     deps: [
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
