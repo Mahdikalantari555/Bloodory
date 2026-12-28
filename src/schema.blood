@@ -1,8 +1,8 @@
 namespace bloodory
 
-/// Initial canonical-store schema. Applied migrations are immutable; append a new version instead
-/// of editing this SQL after it has shipped.
-priv const G1_MIGRATIONS: [sql.Migration; 1] = [
+/// Canonical-store schema migrations. Applied migrations are immutable; append a new version
+/// instead of editing any previously shipped migration SQL.
+priv const MIGRATIONS: [sql.Migration; 2] = [
     sql.Migration {
         version: 1,
         name: "canonical_memory_store",
@@ -135,12 +135,86 @@ priv const G1_MIGRATIONS: [sql.Migration; 1] = [
                 SELECT RAISE(ABORT, 'audit events are immutable');
             END;
         """
-    }
+    },
+    sql.Migration {
+        version: 2,
+        name: "lifecycle_relations_fts",
+        up: """
+            CREATE TABLE relations (
+                relation_id TEXT PRIMARY KEY,
+                from_memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+                to_memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+                relation_type TEXT NOT NULL CHECK(relation_type IN ('supports','contradicts','derived_from','supersedes','related_to','references')),
+                weight REAL CHECK(weight IS NULL OR (weight >= 0.0 AND weight <= 1.0)),
+                created_at_ms INTEGER NOT NULL,
+                created_by_agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE RESTRICT,
+                metadata_json TEXT NOT NULL CHECK(length(metadata_json) <= 65536),
+                CHECK(from_memory_id <> to_memory_id),
+                UNIQUE(from_memory_id, to_memory_id, relation_type)
+            );
+
+            CREATE INDEX relations_from_type ON relations(from_memory_id, relation_type);
+            CREATE INDEX relations_to_type ON relations(to_memory_id, relation_type);
+
+            CREATE TABLE idempotency_keys (
+                actor_agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
+                operation TEXT NOT NULL CHECK(operation IN ('remember','update')),
+                idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 1 AND 256),
+                scope_id TEXT NOT NULL REFERENCES scopes(scope_id) ON DELETE CASCADE,
+                result_id TEXT NOT NULL,
+                result_version INTEGER NOT NULL CHECK(result_version >= 1),
+                operation_id TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(actor_agent_id, operation, idempotency_key)
+            );
+
+            CREATE TRIGGER audit_events_immutable_delete
+            BEFORE DELETE ON audit_events
+            BEGIN
+                SELECT RAISE(ABORT, 'audit events are immutable');
+            END;
+
+            CREATE VIRTUAL TABLE memories_fts USING fts5(
+                content,
+                summary,
+                content='memories',
+                content_rowid='memory_pk',
+                tokenize='unicode61'
+            );
+
+            CREATE TRIGGER memories_fts_ai AFTER INSERT ON memories
+            WHEN new.deleted_at_ms IS NULL
+            BEGIN
+                INSERT INTO memories_fts(rowid, content, summary)
+                VALUES(new.memory_pk, new.content, COALESCE(new.summary, ''));
+            END;
+
+            CREATE TRIGGER memories_fts_ad AFTER DELETE ON memories
+            WHEN old.deleted_at_ms IS NULL
+            BEGIN
+                INSERT INTO memories_fts(memories_fts, rowid, content, summary)
+                VALUES('delete', old.memory_pk, old.content, COALESCE(old.summary, ''));
+            END;
+
+            INSERT INTO memories_fts(rowid, content, summary)
+            SELECT memory_pk, content, COALESCE(summary, '')
+            FROM memories
+            WHERE deleted_at_ms IS NULL;
+        """
+    },
 ]
 
-/// Apply all pending, checksummed G1 migrations. Blood's sql.migrate runs each migration atomically.
+/// Apply all pending, checksummed Bloodory migrations. Blood's sql.migrate runs each migration atomically.
 pub fn migrate() -> u64 needs { sql.Db } fails { sql.Error } {
-    sql.migrate(G1_MIGRATIONS)?
+    sql.migrate(MIGRATIONS)?
+}
+
+/// Apply durable SQLite pragmas and run all pending migrations for a file-backed database.
+/// Fails closed if foreign keys or FULL synchronous mode cannot be confirmed.
+pub fn init_storage() -> u64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    sql.sqlite.Sqlite.pragma_exec("foreign_keys = ON")?
+    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    migrate()?
 }
 
 /// Return the latest migration version after migrate() has initialized the schema.

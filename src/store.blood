@@ -14,45 +14,56 @@ priv fn validate_name(value: str) fails { StoreError } {
     }
 }
 
+priv fn validate_json_obj_or_val(raw: str, max_len: u64) fails { StoreError } {
+    if raw.len() > max_len {
+        fail StoreError.InvalidArgument
+    }
+    let _ = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => fail StoreError.InvalidArgument }
+}
+
+priv fn validate_idempotency_key(key: Option<str>) fails { StoreError } {
+    if key is .Some(value) && (value.trim().is_empty() || value.len() > 256u64) {
+        fail StoreError.InvalidArgument
+    }
+}
+
 priv fn validate_provenance(p: ProvenanceInput) fails { StoreError } {
     if p.source_kind.trim().is_empty() || p.source_kind.len() > 64u64 {
         fail StoreError.InvalidArgument
     }
-    if p.source_ref is Option.Some { value } && value.len() > 4096u64 {
+    if p.source_ref is .Some(value) && value.len() > 4096u64 {
         fail StoreError.InvalidArgument
     }
-    if p.source_label is Option.Some { value } && value.len() > 512u64 {
+    if p.source_label is .Some(value) && value.len() > 512u64 {
         fail StoreError.InvalidArgument
     }
-    if p.metadata_json.len() > 65536u64 {
+    validate_json_obj_or_val(p.metadata_json, 65536u64)?
+}
+
+priv fn validate_interval(from_opt: Option<i64>, to_opt: Option<i64>) fails { StoreError } {
+    if from_opt is .Some(from_ms) && to_opt is .Some(to_ms) && to_ms < from_ms {
         fail StoreError.InvalidArgument
     }
-    let _ = try { std.json.Value.parse(p.metadata_json)? } catch { std.json.Bad { .. } => fail StoreError.InvalidArgument }
+}
+
+priv fn validate_unit_float(v_opt: Option<f64>) fails { StoreError } {
+    if v_opt is .Some(v) && (v < 0.0 || v > 1.0 || v != v) {
+        fail StoreError.InvalidArgument
+    }
 }
 
 priv fn validate_draft(d: MemoryDraft) fails { StoreError } {
     if d.content.trim().is_empty() || d.content.len() > 1000000u64 {
         fail StoreError.InvalidArgument
     }
-    if d.summary is Option.Some { value } && value.len() > 16384u64 {
+    if d.summary is .Some(value) && value.len() > 16384u64 {
         fail StoreError.InvalidArgument
     }
-    if d.metadata_json.len() > 65536u64 {
-        fail StoreError.InvalidArgument
-    }
-    if d.valid_from_ms is Option.Some { value: from_ms }
-        && d.valid_to_ms is Option.Some { value: to_ms }
-        && to_ms < from_ms
-    {
-        fail StoreError.InvalidArgument
-    }
-    if d.confidence is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
-        fail StoreError.InvalidArgument
-    }
-    if d.importance is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
-        fail StoreError.InvalidArgument
-    }
-    let _ = try { std.json.Value.parse(d.metadata_json)? } catch { std.json.Bad { .. } => fail StoreError.InvalidArgument }
+    validate_interval(d.valid_from_ms, d.valid_to_ms)?
+    validate_unit_float(d.confidence)?
+    validate_unit_float(d.importance)?
+    validate_json_obj_or_val(d.metadata_json, 65536u64)?
+    validate_idempotency_key(d.idempotency_key)?
     validate_provenance(d.provenance)?
 }
 
@@ -60,17 +71,39 @@ priv fn validate_update(u: MemoryUpdate) fails { StoreError } {
     if u.content.trim().is_empty() || u.content.len() > 1000000u64 {
         fail StoreError.InvalidArgument
     }
-    if u.summary is Option.Some { value } && value.len() > 16384u64 {
+    if u.summary is .Some(value) && value.len() > 16384u64 {
         fail StoreError.InvalidArgument
     }
-    if u.change_reason is Option.Some { value } && value.len() > 2048u64 {
+    if u.change_reason is .Some(value) && value.len() > 2048u64 {
         fail StoreError.InvalidArgument
     }
-    if u.metadata_json.len() > 65536u64 {
-        fail StoreError.InvalidArgument
-    }
-    let _ = try { std.json.Value.parse(u.metadata_json)? } catch { std.json.Bad { .. } => fail StoreError.InvalidArgument }
+    validate_interval(u.valid_from_ms, u.valid_to_ms)?
+    validate_unit_float(u.confidence)?
+    validate_unit_float(u.importance)?
+    validate_json_obj_or_val(u.metadata_json, 65536u64)?
+    validate_idempotency_key(u.idempotency_key)?
     validate_provenance(u.provenance)?
+}
+
+priv struct IdemRow {
+    result_id: str,
+    result_version: i64,
+    operation_id: str,
+}
+
+@derive(sql.Row)
+priv struct IdemSqlRow {
+    scope_id: str,
+    result_id: str,
+    result_version: i64,
+    operation_id: str,
+}
+
+@derive(sql.Row)
+priv struct MemoryPkRow {
+    memory_pk: i64,
+    content: str,
+    summary: Option<str>,
 }
 
 /// Register a logical local agent identity. This ID is not an authentication credential.
@@ -94,6 +127,61 @@ pub fn register_agent(display_name: str) -> Agent
             VALUES($event_id, $operation_id, $id, NULL, 'agent.register', $id, 'success', $created, '{}')
         ")?;
         agent
+    })?
+}
+
+/// List all registered local agents ordered by creation time.
+pub fn list_agents() -> Vec<Agent>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    sql.tx(|mut tx: sql.Tx| {
+        tx.query_as<Agent>(sql"
+            SELECT agent_id, display_name, created_at_ms, disabled_at_ms
+            FROM agents
+            ORDER BY created_at_ms ASC, agent_id ASC
+        ")?
+    })?
+}
+
+/// Look up an active agent by exact display name (returns the earliest match if duplicates exist).
+pub fn find_agent_by_name(display_name: str) -> Option<Agent>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    sql.tx(|mut tx: sql.Tx| {
+        tx.query_opt<Agent>(sql"
+            SELECT agent_id, display_name, created_at_ms, disabled_at_ms
+            FROM agents
+            WHERE display_name = $display_name AND disabled_at_ms IS NULL
+            ORDER BY created_at_ms ASC, agent_id ASC
+            LIMIT 1
+        ")?
+    })?
+}
+
+/// Disable an agent identity. Disabled agents fail all subsequent scope authorization checks.
+pub fn disable_agent(actor_agent_id: str, target_agent_id: str) -> ()
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+    fails { sql.Error, StoreError, std.os.Errno }
+{
+    let ts = now_ms()
+    let event_id = new_id()?
+    let operation_id = new_id()?
+    sql.tx_write(|mut tx: sql.Tx| {
+        let actor = tx.scalar_opt<i64>(sql"
+            SELECT 1 FROM agents WHERE agent_id = $actor_agent_id AND disabled_at_ms IS NULL
+        ")?;
+        if actor.is_none() { fail StoreError.PermissionDenied }
+        let changed = tx.exec(sql"
+            UPDATE agents SET disabled_at_ms = $ts
+            WHERE agent_id = $target_agent_id AND disabled_at_ms IS NULL
+        ")?;
+        if changed == 0i64 { fail StoreError.NotFound }
+        let _ = tx.exec(sql"
+            INSERT INTO audit_events(event_id, operation_id, actor_agent_id, scope_id, event_type, target_id, outcome, occurred_at_ms, metadata_json)
+            VALUES($event_id, $operation_id, $actor_agent_id, NULL, 'agent.disable', $target_agent_id, 'success', $ts, '{}')
+        ")?;
     })?
 }
 
@@ -121,10 +209,13 @@ pub fn create_scope(
         ")?;
         if actor.is_none() { fail StoreError.PermissionDenied }
 
-        if parent_scope_id is Option.Some { value: parent_id } {
+        if parent_scope_id is .Some(parent_id) {
             let allowed = tx.scalar_opt<i64>(sql"
-                SELECT 1 FROM scope_access
-                WHERE scope_id = $parent_id AND agent_id = $actor_agent_id AND can_admin = 1
+                SELECT 1 FROM scope_access a
+                JOIN scopes s ON s.scope_id = a.scope_id
+                WHERE a.scope_id = $parent_id AND a.agent_id = $actor_agent_id
+                  AND a.can_admin = 1
+                  AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $created)
             ")?;
             if allowed.is_none() { fail StoreError.PermissionDenied }
         }
@@ -149,7 +240,52 @@ pub fn create_scope(
     })?
 }
 
+/// List non-expired scopes the active actor has explicit read access to.
+pub fn list_scopes(actor_agent_id: str) -> Vec<Scope>
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error }
+{
+    let ts = now_ms()
+    sql.tx(|mut tx: sql.Tx| {
+        tx.query_as<Scope>(sql"
+            SELECT s.scope_id, s.kind, s.parent_scope_id, s.owner_agent_id, s.display_name,
+                   s.created_at_ms, s.expires_at_ms
+            FROM scopes s
+            JOIN scope_access a ON a.scope_id = s.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+            JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+            WHERE s.expires_at_ms IS NULL OR s.expires_at_ms > $ts
+            ORDER BY s.created_at_ms ASC, s.scope_id ASC
+        ")?
+    })?
+}
+
+/// List access grants for a scope. Requires active scope administrator access.
+pub fn list_scope_access(actor_agent_id: str, scope_id: str) -> Vec<ScopeGrant>
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error, StoreError }
+{
+    let ts = now_ms()
+    sql.tx(|mut tx: sql.Tx| {
+        let admin = tx.scalar_opt<i64>(sql"
+            SELECT 1 FROM scope_access a
+            JOIN agents g ON g.agent_id = a.agent_id
+            JOIN scopes s ON s.scope_id = a.scope_id
+            WHERE a.scope_id = $scope_id AND a.agent_id = $actor_agent_id
+              AND a.can_admin = 1 AND g.disabled_at_ms IS NULL
+              AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
+        ")?;
+        if admin.is_none() { fail StoreError.PermissionDenied }
+        tx.query_as<ScopeGrant>(sql"
+            SELECT scope_id, agent_id, can_read, can_write, can_admin, granted_at_ms, granted_by_agent_id
+            FROM scope_access
+            WHERE scope_id = $scope_id
+            ORDER BY agent_id ASC
+        ")?
+    })?
+}
+
 /// Grant explicit access. Only an existing scope administrator may change its grants.
+/// The scope owner's read/write/admin access is never downgraded.
 pub fn grant_scope_access(
     actor_agent_id: str,
     scope_id: str,
@@ -171,8 +307,10 @@ pub fn grant_scope_access(
         let admin = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scope_access a
             JOIN agents g ON g.agent_id = a.agent_id
+            JOIN scopes s ON s.scope_id = a.scope_id
             WHERE a.scope_id = $scope_id AND a.agent_id = $actor_agent_id
               AND a.can_admin = 1 AND g.disabled_at_ms IS NULL
+              AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $granted)
         ")?;
         if admin.is_none() { fail StoreError.PermissionDenied }
 
@@ -184,7 +322,7 @@ pub fn grant_scope_access(
         let owner = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scopes WHERE scope_id = $scope_id AND owner_agent_id = $grantee_agent_id
         ")?;
-        if owner.is_none() {
+        let audit_meta = if owner.is_none() {
             let _ = tx.exec(sql"
                 INSERT INTO scope_access(
                     scope_id, agent_id, can_read, can_write, can_admin, granted_at_ms, granted_by_agent_id
@@ -196,15 +334,58 @@ pub fn grant_scope_access(
                     granted_at_ms = excluded.granted_at_ms,
                     granted_by_agent_id = excluded.granted_by_agent_id
             ")?;
+            "{}"
+        } else {
+            "{\"owner_preserved\":true}"
         }
+        let outcome = if owner.is_none() { "success" } else { "noop" }
         let _ = tx.exec(sql"
             INSERT INTO audit_events(event_id, operation_id, actor_agent_id, scope_id, event_type, target_id, outcome, occurred_at_ms, metadata_json)
-            VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'scope.access_grant', $grantee_agent_id, 'success', $granted, '{}')
+            VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'scope.access_grant', $grantee_agent_id, $outcome, $granted, $audit_meta)
+        ")?;
+    })?
+}
+
+/// Revoke a non-owner agent's explicit grant on a scope. Requires active admin access.
+pub fn revoke_scope_access(
+    actor_agent_id: str,
+    scope_id: str,
+    grantee_agent_id: str,
+) -> ()
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+    fails { sql.Error, StoreError, std.os.Errno }
+{
+    let ts = now_ms()
+    let event_id = new_id()?
+    let operation_id = new_id()?
+    sql.tx_write(|mut tx: sql.Tx| {
+        let admin = tx.scalar_opt<i64>(sql"
+            SELECT 1 FROM scope_access a
+            JOIN agents g ON g.agent_id = a.agent_id
+            JOIN scopes s ON s.scope_id = a.scope_id
+            WHERE a.scope_id = $scope_id AND a.agent_id = $actor_agent_id
+              AND a.can_admin = 1 AND g.disabled_at_ms IS NULL
+              AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
+        ")?;
+        if admin.is_none() { fail StoreError.PermissionDenied }
+        let owner = tx.scalar_opt<i64>(sql"
+            SELECT 1 FROM scopes WHERE scope_id = $scope_id AND owner_agent_id = $grantee_agent_id
+        ")?;
+        if owner.is_some() { fail StoreError.InvalidArgument }
+        let deleted = tx.exec(sql"
+            DELETE FROM scope_access WHERE scope_id = $scope_id AND agent_id = $grantee_agent_id
+        ")?;
+        if deleted == 0i64 { fail StoreError.NotFound }
+        let _ = tx.exec(sql"
+            INSERT INTO audit_events(event_id, operation_id, actor_agent_id, scope_id, event_type, target_id, outcome, occurred_at_ms, metadata_json)
+            VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'scope.access_revoke', $grantee_agent_id, 'success', $ts, '{}')
         ")?;
     })?
 }
 
 /// Create a memory, its initial immutable version, provenance and audit event atomically.
+/// When `draft.idempotency_key` is provided, repeated calls by the same actor and scope return
+/// the previously committed receipt without creating a duplicate memory.
 pub fn remember(actor_agent_id: str, draft: MemoryDraft) -> MemoryReceipt
     needs { sql.Db, std.sys.Clock, std.sys.Random }
     fails { sql.Error, StoreError, std.os.Errno }
@@ -226,6 +407,7 @@ pub fn remember(actor_agent_id: str, draft: MemoryDraft) -> MemoryReceipt
     let observed_at_ms = draft.observed_at_ms
     let expires_at_ms = draft.expires_at_ms
     let metadata_json = draft.metadata_json
+    let idempotency_key = draft.idempotency_key
     let p = draft.provenance
     let source_kind = p.source_kind
     let source_ref = p.source_ref
@@ -239,10 +421,28 @@ pub fn remember(actor_agent_id: str, draft: MemoryDraft) -> MemoryReceipt
         let allowed = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scope_access a
             JOIN agents g ON g.agent_id = a.agent_id
+            JOIN scopes s ON s.scope_id = a.scope_id
             WHERE a.scope_id = $scope_id AND a.agent_id = $actor_agent_id
               AND a.can_write = 1 AND g.disabled_at_ms IS NULL
+              AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $created)
         ")?;
         if allowed.is_none() { fail StoreError.PermissionDenied }
+
+        if idempotency_key is .Some(key) {
+            let prior = tx.query_opt<IdemSqlRow>(sql"
+                SELECT scope_id, result_id, result_version, operation_id
+                FROM idempotency_keys
+                WHERE actor_agent_id = $actor_agent_id AND operation = 'remember' AND idempotency_key = $key
+            ")?;
+            if prior is .Some(row) {
+                if row.scope_id != scope_id { fail StoreError.InvalidArgument }
+                return MemoryReceipt {
+                    memory_id: row.result_id,
+                    version: row.result_version,
+                    operation_id: row.operation_id,
+                }
+            }
+        }
 
         let _ = tx.exec(sql"
             INSERT INTO memories(
@@ -270,6 +470,14 @@ pub fn remember(actor_agent_id: str, draft: MemoryDraft) -> MemoryReceipt
                 $provenance_metadata, $created
             )
         ")?;
+        if idempotency_key is .Some(key) {
+            let _ = tx.exec(sql"
+                INSERT INTO idempotency_keys(
+                    actor_agent_id, operation, idempotency_key, scope_id, result_id,
+                    result_version, operation_id, created_at_ms
+                ) VALUES($actor_agent_id, 'remember', $key, $scope_id, $memory_id, 1, $operation_id, $created)
+            ")?;
+        }
         let _ = tx.exec(sql"
             INSERT INTO audit_events(
                 event_id, operation_id, actor_agent_id, scope_id, event_type, target_id,
@@ -281,12 +489,13 @@ pub fn remember(actor_agent_id: str, draft: MemoryDraft) -> MemoryReceipt
     })?
 }
 
-/// Return a memory only when the actor has an explicit read grant. An inaccessible ID is
-/// indistinguishable from a missing ID.
+/// Return a non-expired memory only when the actor has an explicit read grant on a non-expired
+/// scope. An inaccessible or expired ID is indistinguishable from a missing ID.
 pub fn get_memory(actor_agent_id: str, memory_id: str) -> Option<MemoryRecord>
-    needs { sql.Db }
+    needs { sql.Db, std.sys.Clock }
     fails { sql.Error }
 {
+    let ts = now_ms()
     sql.tx(|mut tx: sql.Tx| {
         tx.query_opt<MemoryRecord>(sql"
             SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
@@ -296,23 +505,116 @@ pub fn get_memory(actor_agent_id: str, memory_id: str) -> Option<MemoryRecord>
             FROM memories m
             JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
             JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+            JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
             WHERE m.memory_id = $memory_id AND m.deleted_at_ms IS NULL
-        ")? 
+              AND (m.expires_at_ms IS NULL OR m.expires_at_ms > $ts)
+        ")?
+    })?
+}
+
+/// Fetch a memory along with its version metadata, provenance records, and authorized relations.
+pub fn get_memory_detail(
+    actor_agent_id: str,
+    memory_id: str,
+    version: Option<i64>,
+) -> Option<MemoryDetail>
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error }
+{
+    let ts = now_ms()
+    sql.tx(|mut tx: sql.Tx| {
+        let found = tx.query_opt<MemoryRecord>(sql"
+            SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
+                   m.content, m.summary, m.current_version, m.confidence, m.importance,
+                   m.valid_from_ms, m.valid_to_ms, m.observed_at_ms, m.created_at_ms,
+                   m.updated_at_ms, m.expires_at_ms
+            FROM memories m
+            JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+            JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+            JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
+            WHERE m.memory_id = $memory_id AND m.deleted_at_ms IS NULL
+              AND (m.expires_at_ms IS NULL OR m.expires_at_ms > $ts)
+        ")?;
+        let .Some(mem) = found else { return Option<MemoryDetail>.None }
+        let target_ver = version ?? mem.current_version
+        if target_ver < 1i64 { return Option<MemoryDetail>.None }
+        let v_opt = tx.query_opt<MemoryVersion>(sql"
+            SELECT memory_id, version, content, summary, metadata_json,
+                   recorded_at_ms, recorded_by_agent_id, change_reason
+            FROM memory_versions
+            WHERE memory_id = $memory_id AND version = $target_ver
+        ")?;
+        let .Some(ver) = v_opt else { return Option<MemoryDetail>.None }
+        mem.content = ver.content
+        mem.summary = ver.summary
+        mem.current_version = ver.version
+        let provenance = tx.query_as<ProvenanceRecord>(sql"
+            SELECT provenance_id, memory_id, memory_version, source_kind, source_ref, source_label,
+                   source_timestamp_ms, extraction_method, provider_name, provider_model,
+                   metadata_json, created_at_ms
+            FROM provenance
+            WHERE memory_id = $memory_id AND memory_version = $target_ver
+            ORDER BY provenance_id ASC
+        ")?;
+        let relations = tx.query_as<RelationRecord>(sql"
+            SELECT r.relation_id, r.from_memory_id, r.to_memory_id, r.relation_type, r.weight,
+                   r.created_at_ms, r.created_by_agent_id, r.metadata_json
+            FROM relations r
+            JOIN memories fm ON fm.memory_id = r.from_memory_id AND fm.deleted_at_ms IS NULL
+            JOIN memories tm ON tm.memory_id = r.to_memory_id AND tm.deleted_at_ms IS NULL
+            JOIN scope_access fa ON fa.scope_id = fm.scope_id AND fa.agent_id = $actor_agent_id AND fa.can_read = 1
+            JOIN scope_access ta ON ta.scope_id = tm.scope_id AND ta.agent_id = $actor_agent_id AND ta.can_read = 1
+            WHERE r.from_memory_id = $memory_id OR r.to_memory_id = $memory_id
+            ORDER BY r.created_at_ms ASC, r.relation_id ASC
+        ")?;
+        .Some(MemoryDetail {
+            memory: mem,
+            metadata_json: ver.metadata_json,
+            provenance,
+            relations,
+        })
     })?
 }
 
 /// List memories in one scope. The scope grant is checked before any content is read.
 pub fn list_memories(actor_agent_id: str, scope_id: str, limit: u64) -> Vec<MemoryRecord>
-    needs { sql.Db }
+    needs { sql.Db, std.sys.Clock }
     fails { sql.Error, StoreError }
 {
-    if limit == 0u64 || limit > 1000u64 { fail StoreError.InvalidArgument }
+    list_memories_filtered(actor_agent_id, scope_id, ListFilter { limit })?
+}
+
+/// List memories in one scope with optional type, status, expiry, and cursor filters.
+pub fn list_memories_filtered(
+    actor_agent_id: str,
+    scope_id: str,
+    filter: ListFilter,
+) -> Vec<MemoryRecord>
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error, StoreError }
+{
+    if filter.limit == 0u64 || filter.limit > 1000u64 { fail StoreError.InvalidArgument }
+    let ts = now_ms()
+    let type_filter: Option<str> = match filter.memory_type {
+        .Some(t) => .Some(t.db_value()),
+        .None => .None,
+    }
+    let status_filter: Option<str> = match filter.status {
+        .Some(s) => .Some(s.db_value()),
+        .None => .None,
+    }
+    let include_expired = filter.include_expired
+    let cursor_ts = filter.cursor_created_at_ms
+    let cursor_id = filter.cursor_memory_id
+    let limit = filter.limit
     sql.tx(|mut tx: sql.Tx| {
         let allowed = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scope_access a
             JOIN agents g ON g.agent_id = a.agent_id
+            JOIN scopes s ON s.scope_id = a.scope_id
             WHERE a.scope_id = $scope_id AND a.agent_id = $actor_agent_id
               AND a.can_read = 1 AND g.disabled_at_ms IS NULL
+              AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
         ")?;
         if allowed.is_none() { fail StoreError.PermissionDenied }
         tx.query_as<MemoryRecord>(sql"
@@ -321,14 +623,20 @@ pub fn list_memories(actor_agent_id: str, scope_id: str, limit: u64) -> Vec<Memo
                    created_at_ms, updated_at_ms, expires_at_ms
             FROM memories
             WHERE scope_id = $scope_id AND deleted_at_ms IS NULL
+              AND ($include_expired = 1 OR expires_at_ms IS NULL OR expires_at_ms > $ts)
+              AND ($type_filter IS NULL OR memory_type = $type_filter)
+              AND ($status_filter IS NULL OR status = $status_filter)
+              AND ($cursor_ts IS NULL OR created_at_ms < $cursor_ts
+                   OR (created_at_ms = $cursor_ts AND memory_id > COALESCE($cursor_id, '')))
             ORDER BY created_at_ms DESC, memory_id ASC
             LIMIT $limit
-        ")? 
+        ")?
     })?
 }
 
-/// Append a new immutable version using optimistic concurrency. The projection, version, provenance
-/// and audit event commit or roll back together.
+/// Append a new immutable version using optimistic concurrency. The projection, version, FTS5
+/// entry, provenance and audit event commit or roll back together.
+/// Note: inaccessible or missing IDs both return `NotFound` so callers cannot probe other scopes.
 pub fn update_memory(
     actor_agent_id: str,
     memory_id: str,
@@ -350,6 +658,14 @@ pub fn update_memory(
     let summary = update.summary
     let metadata_json = update.metadata_json
     let change_reason = update.change_reason
+    let new_status = update.status
+    let new_confidence = update.confidence
+    let new_importance = update.importance
+    let new_valid_from = update.valid_from_ms
+    let new_valid_to = update.valid_to_ms
+    let new_observed = update.observed_at_ms
+    let new_expires = update.expires_at_ms
+    let idempotency_key = update.idempotency_key
     let p = update.provenance
     let source_kind = p.source_kind
     let source_ref = p.source_ref
@@ -359,6 +675,175 @@ pub fn update_memory(
     let provider_name = p.provider_name
     let provider_model = p.provider_model
     let provenance_metadata = p.metadata_json
+    sql.tx_write(|mut tx: sql.Tx| {
+        if idempotency_key is .Some(key) {
+            let prior = tx.query_opt<IdemSqlRow>(sql"
+                SELECT i.scope_id, i.result_id, i.result_version, i.operation_id
+                FROM idempotency_keys i
+                JOIN scope_access a ON a.scope_id = i.scope_id AND a.agent_id = $actor_agent_id AND a.can_write = 1
+                JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+                WHERE i.actor_agent_id = $actor_agent_id AND i.operation = 'update' AND i.idempotency_key = $key
+            ")?;
+            if prior is .Some(row) {
+                if row.result_id != memory_id { fail StoreError.InvalidArgument }
+                return MemoryReceipt {
+                    memory_id: row.result_id,
+                    version: row.result_version,
+                    operation_id: row.operation_id,
+                }
+            }
+        }
+
+        let current = tx.query_opt<MemoryRecord>(sql"
+            SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
+                   m.content, m.summary, m.current_version, m.confidence, m.importance,
+                   m.valid_from_ms, m.valid_to_ms, m.observed_at_ms, m.created_at_ms,
+                   m.updated_at_ms, m.expires_at_ms
+            FROM memories m
+            JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_write = 1
+            JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+            JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $updated)
+            WHERE m.memory_id = $memory_id AND m.deleted_at_ms IS NULL
+        ")?;
+        let .Some(record) = current else { fail StoreError.NotFound }
+        if record.current_version != expected_version {
+            fail StoreError.VersionConflict { expected: expected_version, actual: record.current_version }
+        }
+        let merged_status = match new_status {
+            .Some(s) => s.db_value(),
+            .None => record.status,
+        }
+        let merged_confidence = if new_confidence.is_some() { new_confidence } else { record.confidence }
+        let merged_importance = if new_importance.is_some() { new_importance } else { record.importance }
+        let merged_valid_from = if new_valid_from.is_some() { new_valid_from } else { record.valid_from_ms }
+        let merged_valid_to = if new_valid_to.is_some() { new_valid_to } else { record.valid_to_ms }
+        let merged_observed = if new_observed.is_some() { new_observed } else { record.observed_at_ms }
+        let merged_expires = if new_expires.is_some() { new_expires } else { record.expires_at_ms }
+        validate_interval(merged_valid_from, merged_valid_to)?
+
+        let pk_row = tx.query_one<MemoryPkRow>(sql"
+            SELECT memory_pk, content, summary FROM memories WHERE memory_id = $memory_id
+        ")?;
+        let old_summary = pk_row.summary ?? ""
+        let new_summary_text = summary ?? ""
+        let pk = pk_row.memory_pk
+        let old_content = pk_row.content
+
+        let next_version = expected_version + 1i64
+        let _ = tx.exec(sql"
+            INSERT INTO memory_versions(
+                memory_id, version, content, summary, metadata_json, recorded_at_ms, recorded_by_agent_id, change_reason
+            ) VALUES($memory_id, $next_version, $content, $summary, $metadata_json,
+                     $updated, $actor_agent_id, $change_reason)
+        ")?;
+        let changed = tx.exec(sql"
+            UPDATE memories SET
+                content = $content,
+                summary = $summary,
+                status = $merged_status,
+                confidence = $merged_confidence,
+                importance = $merged_importance,
+                valid_from_ms = $merged_valid_from,
+                valid_to_ms = $merged_valid_to,
+                observed_at_ms = $merged_observed,
+                expires_at_ms = $merged_expires,
+                current_version = $next_version,
+                updated_at_ms = $updated
+            WHERE memory_id = $memory_id AND current_version = $expected_version
+        ")?;
+        if changed != 1i64 {
+            fail StoreError.VersionConflict { expected: expected_version, actual: record.current_version }
+        }
+        // Keep external-content FTS5 index synchronized with the updated projection.
+        let _ = tx.exec(sql"
+            INSERT INTO memories_fts(memories_fts, rowid, content, summary)
+            VALUES('delete', $pk, $old_content, $old_summary)
+        ")?;
+        let _ = tx.exec(sql"
+            INSERT INTO memories_fts(rowid, content, summary)
+            VALUES($pk, $content, $new_summary_text)
+        ")?;
+        let _ = tx.exec(sql"
+            INSERT INTO provenance(
+                provenance_id, memory_id, memory_version, source_kind, source_ref, source_label,
+                source_timestamp_ms, extraction_method, provider_name, provider_model, metadata_json, created_at_ms
+            ) VALUES(
+                $provenance_id, $memory_id, $next_version, $source_kind, $source_ref, $source_label,
+                $source_timestamp_ms, $extraction_method, $provider_name, $provider_model,
+                $provenance_metadata, $updated
+            )
+        ")?;
+        let scope_id = record.scope_id
+        if idempotency_key is .Some(key) {
+            let _ = tx.exec(sql"
+                INSERT INTO idempotency_keys(
+                    actor_agent_id, operation, idempotency_key, scope_id, result_id,
+                    result_version, operation_id, created_at_ms
+                ) VALUES($actor_agent_id, 'update', $key, $scope_id, $memory_id, $next_version, $operation_id, $updated)
+            ")?;
+        }
+        let _ = tx.exec(sql"
+            INSERT INTO audit_events(
+                event_id, operation_id, actor_agent_id, scope_id, event_type, target_id,
+                target_version, outcome, occurred_at_ms, metadata_json
+            ) VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'memory.update',
+                     $memory_id, $next_version, 'success', $updated, '{}')
+        ")?;
+        MemoryReceipt { memory_id: memory_id.clone(), version: next_version, operation_id }
+    })?
+}
+
+/// Fetch one historical version only when the actor has a read grant for its non-expired scope.
+pub fn get_memory_version(actor_agent_id: str, memory_id: str, version: i64) -> Option<MemoryVersion>
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error }
+{
+    if version < 1i64 { return Option<MemoryVersion>.None }
+    let ts = now_ms()
+    sql.tx(|mut tx: sql.Tx| {
+        tx.query_opt<MemoryVersion>(sql"
+            SELECT v.memory_id, v.version, v.content, v.summary, v.metadata_json,
+                   v.recorded_at_ms, v.recorded_by_agent_id, v.change_reason
+            FROM memory_versions v
+            JOIN memories m ON m.memory_id = v.memory_id
+            JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+            JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+            JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
+            WHERE v.memory_id = $memory_id AND v.version = $version AND m.deleted_at_ms IS NULL
+        ")?
+    })?
+}
+
+/// Fetch all immutable versions of a memory for an authorized reader.
+pub fn get_memory_versions(actor_agent_id: str, memory_id: str) -> Vec<MemoryVersion>
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error }
+{
+    let ts = now_ms()
+    sql.tx(|mut tx: sql.Tx| {
+        tx.query_as<MemoryVersion>(sql"
+            SELECT v.memory_id, v.version, v.content, v.summary, v.metadata_json,
+                   v.recorded_at_ms, v.recorded_by_agent_id, v.change_reason
+            FROM memory_versions v
+            JOIN memories m ON m.memory_id = v.memory_id
+            JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+            JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+            JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
+            WHERE v.memory_id = $memory_id AND m.deleted_at_ms IS NULL
+            ORDER BY v.version ASC
+        ")?
+    })?
+}
+
+/// Permanently delete a memory, all of its versions, provenance, incident relations, and FTS5
+/// index entry. Appends only a content-free audit event. Backups/exports are outside this operation.
+pub fn forget_memory(actor_agent_id: str, memory_id: str) -> ForgetReceipt
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+    fails { sql.Error, StoreError, std.os.Errno }
+{
+    let ts = now_ms()
+    let event_id = new_id()?
+    let operation_id = new_id()?
     sql.tx_write(|mut tx: sql.Tx| {
         let current = tx.query_opt<MemoryRecord>(sql"
             SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
@@ -371,61 +856,208 @@ pub fn update_memory(
             WHERE m.memory_id = $memory_id AND m.deleted_at_ms IS NULL
         ")?;
         let .Some(record) = current else { fail StoreError.NotFound }
-        if record.current_version != expected_version {
-            fail StoreError.VersionConflict { expected: expected_version, actual: record.current_version }
-        }
-        let next_version = expected_version + 1i64
-        let _ = tx.exec(sql"
-            INSERT INTO memory_versions(
-                memory_id, version, content, summary, metadata_json, recorded_at_ms, recorded_by_agent_id, change_reason
-            ) VALUES($memory_id, $next_version, $content, $summary, $metadata_json,
-                     $updated, $actor_agent_id, $change_reason)
+        let version_count = tx.scalar<i64>(sql"
+            SELECT count(*) FROM memory_versions WHERE memory_id = $memory_id
         ")?;
-        let changed = tx.exec(sql"
-            UPDATE memories SET content = $content, summary = $summary,
-                current_version = $next_version, updated_at_ms = $updated
-            WHERE memory_id = $memory_id AND current_version = $expected_version
-        ")?;
-        if changed != 1i64 {
-            fail StoreError.VersionConflict { expected: expected_version, actual: record.current_version }
-        }
-        let _ = tx.exec(sql"
-            INSERT INTO provenance(
-                provenance_id, memory_id, memory_version, source_kind, source_ref, source_label,
-                source_timestamp_ms, extraction_method, provider_name, provider_model, metadata_json, created_at_ms
-            ) VALUES(
-                $provenance_id, $memory_id, $next_version, $source_kind, $source_ref, $source_label,
-                $source_timestamp_ms, $extraction_method, $provider_name, $provider_model,
-                $provenance_metadata, $updated
-            )
-        ")?;
+        // AFTER DELETE trigger removes the FTS5 entry; ON DELETE CASCADE removes versions, provenance, and relations.
+        let _ = tx.exec(sql"DELETE FROM memories WHERE memory_id = $memory_id")?;
         let scope_id = record.scope_id
         let _ = tx.exec(sql"
             INSERT INTO audit_events(
                 event_id, operation_id, actor_agent_id, scope_id, event_type, target_id,
                 target_version, outcome, occurred_at_ms, metadata_json
-            ) VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'memory.update',
-                     $memory_id, $next_version, 'success', $updated, '{}')
+            ) VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'memory.forget',
+                     $memory_id, $version_count, 'success', $ts, '{\"policy\":\"hard_delete\"}')
         ")?;
-        MemoryReceipt { memory_id: memory_id.clone(), version: next_version, operation_id }
+        ForgetReceipt {
+            memory_id: memory_id.clone(),
+            scope_id,
+            deleted_versions: version_count,
+            operation_id,
+            external_copies_note: "Deleted from the active database only; external exports and backups are unaffected.",
+        }
     })?
 }
 
-/// Fetch one historical version only when the actor has a read grant for its scope.
-pub fn get_memory_version(actor_agent_id: str, memory_id: str, version: i64) -> Option<MemoryVersion>
+/// Create a typed directed relation between two accessible memories. Requires write access on
+/// the source memory's scope and read access on the target memory's scope.
+pub fn create_relation(
+    actor_agent_id: str,
+    from_memory_id: str,
+    to_memory_id: str,
+    relation_type: RelationType,
+    weight: Option<f64>,
+    metadata_json: str,
+) -> RelationRecord
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+    fails { sql.Error, StoreError, std.os.Errno }
+{
+    if from_memory_id == to_memory_id { fail StoreError.InvalidArgument }
+    validate_unit_float(weight)?
+    validate_json_obj_or_val(metadata_json, 65536u64)?
+    let ts = now_ms()
+    let relation_id = new_id()?
+    let event_id = new_id()?
+    let operation_id = new_id()?
+    let rel_val = relation_type.db_value()
+    sql.tx_write(|mut tx: sql.Tx| {
+        let from_scope = tx.scalar_opt<str>(sql"
+            SELECT m.scope_id FROM memories m
+            JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_write = 1
+            JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+            JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
+            WHERE m.memory_id = $from_memory_id AND m.deleted_at_ms IS NULL
+        ")?;
+        let .Some(scope_id) = from_scope else { fail StoreError.NotFound }
+
+        let to_ok = tx.scalar_opt<i64>(sql"
+            SELECT 1 FROM memories m
+            JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+            JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+            JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
+            WHERE m.memory_id = $to_memory_id AND m.deleted_at_ms IS NULL
+        ")?;
+        if to_ok.is_none() { fail StoreError.NotFound }
+
+        let existing = tx.query_opt<RelationRecord>(sql"
+            SELECT relation_id, from_memory_id, to_memory_id, relation_type, weight,
+                   created_at_ms, created_by_agent_id, metadata_json
+            FROM relations
+            WHERE from_memory_id = $from_memory_id AND to_memory_id = $to_memory_id AND relation_type = $rel_val
+        ")?;
+        if existing is .Some(rel) {
+            return rel
+        }
+
+        let created = tx.returning_one<RelationRecord>(sql"
+            INSERT INTO relations(
+                relation_id, from_memory_id, to_memory_id, relation_type, weight,
+                created_at_ms, created_by_agent_id, metadata_json
+            ) VALUES(
+                $relation_id, $from_memory_id, $to_memory_id, $rel_val, $weight,
+                $ts, $actor_agent_id, $metadata_json
+            )
+            RETURNING relation_id, from_memory_id, to_memory_id, relation_type, weight,
+                      created_at_ms, created_by_agent_id, metadata_json
+        ")?;
+        let _ = tx.exec(sql"
+            INSERT INTO audit_events(
+                event_id, operation_id, actor_agent_id, scope_id, event_type, target_id,
+                outcome, occurred_at_ms, metadata_json
+            ) VALUES($event_id, $operation_id, $actor_agent_id, $scope_id, 'relation.create',
+                     $relation_id, 'success', $ts, '{}')
+        ")?;
+        created
+    })?
+}
+
+/// List relations connected to a memory where the actor has read access to both endpoints.
+pub fn list_relations(actor_agent_id: str, memory_id: str) -> Vec<RelationRecord>
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error }
+{
+    let ts = now_ms()
+    sql.tx(|mut tx: sql.Tx| {
+        tx.query_as<RelationRecord>(sql"
+            SELECT r.relation_id, r.from_memory_id, r.to_memory_id, r.relation_type, r.weight,
+                   r.created_at_ms, r.created_by_agent_id, r.metadata_json
+            FROM relations r
+            JOIN memories fm ON fm.memory_id = r.from_memory_id AND fm.deleted_at_ms IS NULL
+            JOIN memories tm ON tm.memory_id = r.to_memory_id AND tm.deleted_at_ms IS NULL
+            JOIN scope_access fa ON fa.scope_id = fm.scope_id AND fa.agent_id = $actor_agent_id AND fa.can_read = 1
+            JOIN scope_access ta ON ta.scope_id = tm.scope_id AND ta.agent_id = $actor_agent_id AND ta.can_read = 1
+            JOIN agents g ON g.agent_id = $actor_agent_id AND g.disabled_at_ms IS NULL
+            JOIN scopes fs ON fs.scope_id = fm.scope_id AND (fs.expires_at_ms IS NULL OR fs.expires_at_ms > $ts)
+            JOIN scopes tss ON tss.scope_id = tm.scope_id AND (tss.expires_at_ms IS NULL OR tss.expires_at_ms > $ts)
+            WHERE r.from_memory_id = $memory_id OR r.to_memory_id = $memory_id
+            ORDER BY r.created_at_ms ASC, r.relation_id ASC
+        ")?
+    })?
+}
+
+/// Rebuild the external-content FTS5 index transactionally using the drop/recreate/repopulate
+/// workaround verified in G0 (pinned bsqlite rejects native FTS5 'rebuild').
+pub fn rebuild_fts_index() -> i64
     needs { sql.Db }
     fails { sql.Error }
 {
-    if version < 1i64 { return Option<MemoryVersion>.None }
-    sql.tx(|mut tx: sql.Tx| {
-        tx.query_opt<MemoryVersion>(sql"
-            SELECT v.memory_id, v.version, v.content, v.summary, v.metadata_json,
-                   v.recorded_at_ms, v.recorded_by_agent_id, v.change_reason
-            FROM memory_versions v
-            JOIN memories m ON m.memory_id = v.memory_id
-            JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
-            JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
-            WHERE v.memory_id = $memory_id AND v.version = $version AND m.deleted_at_ms IS NULL
-        ")? 
+    sql.tx_write(|mut tx: sql.Tx| {
+        let _ = tx.exec(sql"DROP TRIGGER IF EXISTS memories_fts_ai")?;
+        let _ = tx.exec(sql"DROP TRIGGER IF EXISTS memories_fts_ad")?;
+        let _ = tx.exec(sql"DROP TABLE IF EXISTS memories_fts")?;
+        let _ = tx.exec(sql"
+            CREATE VIRTUAL TABLE memories_fts USING fts5(
+                content,
+                summary,
+                content='memories',
+                content_rowid='memory_pk',
+                tokenize='unicode61'
+            )
+        ")?;
+        let _ = tx.exec(sql"
+            CREATE TRIGGER memories_fts_ai AFTER INSERT ON memories
+            WHEN new.deleted_at_ms IS NULL
+            BEGIN
+                INSERT INTO memories_fts(rowid, content, summary)
+                VALUES(new.memory_pk, new.content, COALESCE(new.summary, ''));
+            END
+        ")?;
+        let _ = tx.exec(sql"
+            CREATE TRIGGER memories_fts_ad AFTER DELETE ON memories
+            WHEN old.deleted_at_ms IS NULL
+            BEGIN
+                INSERT INTO memories_fts(memories_fts, rowid, content, summary)
+                VALUES('delete', old.memory_pk, old.content, COALESCE(old.summary, ''));
+            END
+        ")?;
+        let _ = tx.exec(sql"
+            INSERT INTO memories_fts(rowid, content, summary)
+            SELECT memory_pk, content, COALESCE(summary, '')
+            FROM memories
+            WHERE deleted_at_ms IS NULL
+        ")?;
+        tx.scalar<i64>(sql"SELECT count(*) FROM memories WHERE deleted_at_ms IS NULL")?
     })?
+}
+
+/// Return aggregate engine and storage status without exposing memory contents.
+pub fn storage_status() -> StorageStatus
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    sql.tx(|mut tx: sql.Tx| {
+        let sv = tx.scalar<i64>(sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations")?;
+        let ac = tx.scalar<i64>(sql"SELECT count(*) FROM agents")?;
+        let sc = tx.scalar<i64>(sql"SELECT count(*) FROM scopes")?;
+        let mc = tx.scalar<i64>(sql"SELECT count(*) FROM memories WHERE deleted_at_ms IS NULL")?;
+        let rc = tx.scalar<i64>(sql"SELECT count(*) FROM relations")?;
+        StorageStatus {
+            schema_version: sv,
+            engine_version: "0.2.0",
+            agent_count: ac,
+            scope_count: sc,
+            memory_count: mc,
+            relation_count: rc,
+        }
+    })?
+}
+
+/// Write a consistent snapshot of the SQLite database to `dest_path`.
+/// Flushes and truncates the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) first and fails closed
+/// if the checkpoint is busy/incomplete or if `dest_path` already exists.
+/// Run offline (or when no other writer process is modifying `src_path`).
+pub fn backup_database(src_path: str, dest_path: str)
+    needs { sql.sqlite.Sqlite, std.sys.Fs }
+    fails { sql.Error, std.sys.IoError, StoreError }
+{
+    let src = src_path.trim()
+    let dst = dest_path.trim()
+    if src.is_empty() || dst.is_empty() || src == dst { fail StoreError.InvalidArgument }
+    if std.sys.Fs.exists(dst)? { fail StoreError.InvalidArgument }
+    let cp = sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
+    if cp.busy != 0i64 || (cp.log >= 0i64 && cp.checkpointed != cp.log) {
+        fail sql.Error.Busy
+    }
+    let data = std.sys.Fs.read(src)?
+    std.sys.Fs.write(dst, data)?
 }

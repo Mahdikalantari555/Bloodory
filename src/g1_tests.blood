@@ -32,19 +32,19 @@ priv fn test_draft(scope_id: str, content: str) -> MemoryDraft {
 
 test "G1: canonical schema migration is idempotent and records version" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
-        assert migrate()? == 1u64
+        assert migrate()? == 2u64
         assert migrate()? == 0u64
-        assert schema_version()? == 1i64
+        assert schema_version()? == 2i64
         assert sql.scalar<i64>(
-            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('agents','scopes','scope_access','memories','memory_versions','provenance','audit_events')",
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('agents','scopes','scope_access','memories','memory_versions','provenance','audit_events','relations','idempotency_keys')",
             [],
-        )? == 7i64
+        )? == 9i64
     }
 }
 
 test "G1: schema migration rejects checksum drift" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
-        assert migrate()? == 1u64
+        assert migrate()? == 2u64
         let changed = try sql.migrate([
             sql.Migration {
                 version: 1,
@@ -53,7 +53,7 @@ test "G1: schema migration rejects checksum drift" {
             }
         ])
         assert changed is .Err(_)
-        assert schema_version()? == 1i64
+        assert schema_version()? == 2i64
     }
 }
 
@@ -305,7 +305,7 @@ test "G1: file-backed canonical memory survives close and reopen" {
             memory_id = receipt.memory_id
         }
         provide { sql.sqlite.Open(db_path, .{}) } {
-            assert schema_version()? == 1i64
+            assert schema_version()? == 2i64
             let restored = get_memory(agent_id, memory_id)?
             let .Some(memory) = restored else { fail StoreError.NotFound }
             assert memory.content == "survives reopen"

@@ -19,6 +19,17 @@ pub fn MemoryType.db_value(t: MemoryType) -> str {
     }
 }
 
+pub fn MemoryType.parse(raw: str) -> Option<MemoryType> {
+    match raw {
+        "episodic" => .Some(.Episodic),
+        "semantic" => .Some(.Semantic),
+        "procedural" => .Some(.Procedural),
+        "working" => .Some(.Working),
+        "temporal" => .Some(.Temporal),
+        _ => .None,
+    }
+}
+
 @derive(Copy, Eq, Show)
 pub enum ScopeKind {
     Instance,
@@ -35,6 +46,17 @@ pub fn ScopeKind.db_value(k: ScopeKind) -> str {
         .Project => "project",
         .Agent => "agent",
         .Session => "session",
+    }
+}
+
+pub fn ScopeKind.parse(raw: str) -> Option<ScopeKind> {
+    match raw {
+        "instance" => .Some(.Instance),
+        "user" => .Some(.User),
+        "project" => .Some(.Project),
+        "agent" => .Some(.Agent),
+        "session" => .Some(.Session),
+        _ => .None,
     }
 }
 
@@ -57,10 +79,62 @@ pub fn MemoryStatus.db_value(s: MemoryStatus) -> str {
     }
 }
 
+pub fn MemoryStatus.parse(raw: str) -> Option<MemoryStatus> {
+    match raw {
+        "active" => .Some(.Active),
+        "superseded" => .Some(.Superseded),
+        "archived" => .Some(.Archived),
+        "expired" => .Some(.Expired),
+        "pending_review" => .Some(.PendingReview),
+        _ => .None,
+    }
+}
+
 @derive(Copy, Eq, Show)
 pub enum ScopeAccess {
     ReadOnly,
     ReadWrite,
+}
+
+pub fn ScopeAccess.parse(raw: str) -> Option<ScopeAccess> {
+    match raw {
+        "ro" | "read_only" | "readonly" => .Some(.ReadOnly),
+        "rw" | "read_write" | "readwrite" => .Some(.ReadWrite),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RelationType {
+    Supports,
+    Contradicts,
+    DerivedFrom,
+    Supersedes,
+    RelatedTo,
+    References,
+}
+
+pub fn RelationType.db_value(r: RelationType) -> str {
+    match r {
+        .Supports => "supports",
+        .Contradicts => "contradicts",
+        .DerivedFrom => "derived_from",
+        .Supersedes => "supersedes",
+        .RelatedTo => "related_to",
+        .References => "references",
+    }
+}
+
+pub fn RelationType.parse(raw: str) -> Option<RelationType> {
+    match raw {
+        "supports" => .Some(.Supports),
+        "contradicts" => .Some(.Contradicts),
+        "derived_from" => .Some(.DerivedFrom),
+        "supersedes" => .Some(.Supersedes),
+        "related_to" => .Some(.RelatedTo),
+        "references" => .Some(.References),
+        _ => .None,
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -71,7 +145,7 @@ pub enum StoreError {
     VersionConflict { expected: i64, actual: i64 },
 }
 
-@derive(sql.Row)
+@derive(sql.Row, std.Json)
 pub struct Agent {
     pub agent_id: str,
     pub display_name: str,
@@ -79,7 +153,7 @@ pub struct Agent {
     pub disabled_at_ms: Option<i64>,
 }
 
-@derive(sql.Row)
+@derive(sql.Row, std.Json)
 pub struct Scope {
     pub scope_id: str,
     pub kind: str,
@@ -90,7 +164,18 @@ pub struct Scope {
     pub expires_at_ms: Option<i64>,
 }
 
-@derive(sql.Row)
+@derive(sql.Row, std.Json)
+pub struct ScopeGrant {
+    pub scope_id: str,
+    pub agent_id: str,
+    pub can_read: i64,
+    pub can_write: i64,
+    pub can_admin: i64,
+    pub granted_at_ms: i64,
+    pub granted_by_agent_id: str,
+}
+
+@derive(sql.Row, std.Json)
 pub struct MemoryRecord {
     pub memory_id: str,
     pub scope_id: str,
@@ -110,7 +195,7 @@ pub struct MemoryRecord {
     pub expires_at_ms: Option<i64>,
 }
 
-@derive(sql.Row)
+@derive(sql.Row, std.Json)
 pub struct MemoryVersion {
     pub memory_id: str,
     pub version: i64,
@@ -120,6 +205,18 @@ pub struct MemoryVersion {
     pub recorded_at_ms: i64,
     pub recorded_by_agent_id: str,
     pub change_reason: Option<str>,
+}
+
+@derive(sql.Row, std.Json)
+pub struct RelationRecord {
+    pub relation_id: str,
+    pub from_memory_id: str,
+    pub to_memory_id: str,
+    pub relation_type: str,
+    pub weight: Option<f64>,
+    pub created_at_ms: i64,
+    pub created_by_agent_id: str,
+    pub metadata_json: str,
 }
 
 pub struct ProvenanceInput {
@@ -146,6 +243,7 @@ pub struct MemoryDraft {
     pub expires_at_ms: Option<i64>,
     pub metadata_json: str,
     pub provenance: ProvenanceInput,
+    pub idempotency_key: Option<str> = .None,
 }
 
 pub struct MemoryUpdate {
@@ -154,16 +252,42 @@ pub struct MemoryUpdate {
     pub metadata_json: str,
     pub change_reason: Option<str>,
     pub provenance: ProvenanceInput,
+    pub status: Option<MemoryStatus> = .None,
+    pub confidence: Option<f64> = .None,
+    pub importance: Option<f64> = .None,
+    pub valid_from_ms: Option<i64> = .None,
+    pub valid_to_ms: Option<i64> = .None,
+    pub observed_at_ms: Option<i64> = .None,
+    pub expires_at_ms: Option<i64> = .None,
+    pub idempotency_key: Option<str> = .None,
 }
 
-@derive(Eq, Show)
+pub struct ListFilter {
+    pub memory_type: Option<MemoryType> = .None,
+    pub status: Option<MemoryStatus> = .None,
+    pub include_expired: bool = false,
+    pub cursor_created_at_ms: Option<i64> = .None,
+    pub cursor_memory_id: Option<str> = .None,
+    pub limit: u64 = 50u64,
+}
+
+@derive(Eq, Show, std.Json)
 pub struct MemoryReceipt {
     pub memory_id: str,
     pub version: i64,
     pub operation_id: str,
 }
 
-@derive(sql.Row)
+@derive(Eq, Show, std.Json)
+pub struct ForgetReceipt {
+    pub memory_id: str,
+    pub scope_id: str,
+    pub deleted_versions: i64,
+    pub operation_id: str,
+    pub external_copies_note: str,
+}
+
+@derive(sql.Row, std.Json)
 pub struct ProvenanceRecord {
     pub provenance_id: str,
     pub memory_id: str,
@@ -177,6 +301,69 @@ pub struct ProvenanceRecord {
     pub provider_model: Option<str>,
     pub metadata_json: str,
     pub created_at_ms: i64,
+}
+
+@derive(std.Json)
+pub struct MemoryDetail {
+    pub memory: MemoryRecord,
+    pub metadata_json: str,
+    pub provenance: Vec<ProvenanceRecord>,
+    pub relations: Vec<RelationRecord>,
+}
+
+@derive(std.Json)
+pub struct RecallQuery {
+    pub query: str = "",
+    pub scope_ids: Vec<str> = [],
+    pub memory_types: Vec<str> = [],
+    pub statuses: Vec<str> = [],
+    pub valid_at_ms: Option<i64> = .None,
+    pub recorded_at_ms: Option<i64> = .None,
+    pub observed_from_ms: Option<i64> = .None,
+    pub observed_to_ms: Option<i64> = .None,
+    pub min_confidence: Option<f64> = .None,
+    pub min_importance: Option<f64> = .None,
+    pub include_expired: bool = false,
+    pub graph_depth: u64 = 0u64,
+    pub limit: u64 = 20u64,
+    pub explain: bool = false,
+}
+
+@derive(std.Json)
+pub struct ScoreBreakdown {
+    pub lexical: f64,
+    pub structured: f64,
+    pub temporal: f64,
+    pub graph: f64,
+    pub total: f64,
+    pub ranking_version: str,
+}
+
+@derive(std.Json)
+pub struct RecallHit {
+    pub memory: MemoryRecord,
+    pub matched_version: i64,
+    pub score: f64,
+    pub matched_via: Vec<str>,
+    pub provenance_summary: Vec<str>,
+    pub explanation: Option<ScoreBreakdown>,
+}
+
+@derive(std.Json)
+pub struct RecallResult {
+    pub hits: Vec<RecallHit>,
+    pub scopes_searched: Vec<str>,
+    pub ranking_version: str,
+}
+
+@derive(std.Json)
+pub struct StorageStatus {
+    pub schema_version: i64,
+    pub engine_version: str,
+    pub agent_count: i64,
+    pub scope_count: i64,
+    pub memory_count: i64,
+    pub relation_count: i64,
 }
 
 @derive(std.Json)

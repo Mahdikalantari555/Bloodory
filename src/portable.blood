@@ -1,13 +1,11 @@
 namespace bloodory
 
 priv fn valid_memory_type(value: str) -> bool {
-    value == "episodic" || value == "semantic" || value == "procedural"
-        || value == "working" || value == "temporal"
+    MemoryType.parse(value).is_some()
 }
 
 priv fn valid_memory_status(value: str) -> bool {
-    value == "active" || value == "superseded" || value == "archived"
-        || value == "expired" || value == "pending_review"
+    MemoryStatus.parse(value).is_some()
 }
 
 priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
@@ -17,19 +15,19 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
     if memory.content.trim().is_empty() || memory.content.len() > 1000000u64 {
         fail StoreError.InvalidArgument
     }
-    if memory.summary is Option.Some { value } && value.len() > 16384u64 {
+    if memory.summary is .Some(value) && value.len() > 16384u64 {
         fail StoreError.InvalidArgument
     }
-    if memory.valid_from_ms is Option.Some { value: from_ms }
-        && memory.valid_to_ms is Option.Some { value: to_ms }
+    if memory.valid_from_ms is .Some(from_ms)
+        && memory.valid_to_ms is .Some(to_ms)
         && to_ms < from_ms
     {
         fail StoreError.InvalidArgument
     }
-    if memory.confidence is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
+    if memory.confidence is .Some(v) && (v < 0.0 || v > 1.0 || v != v) {
         fail StoreError.InvalidArgument
     }
-    if memory.importance is Option.Some { value: v } && (v < 0.0 || v > 1.0) {
+    if memory.importance is .Some(v) && (v < 0.0 || v > 1.0 || v != v) {
         fail StoreError.InvalidArgument
     }
     if memory.current_version < 1i64 || memory.current_version.to_u64() != memory.versions.len() {
@@ -48,10 +46,10 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
         {
             fail StoreError.InvalidArgument
         }
-        if memory.versions[i].summary is Option.Some { value } && value.len() > 16384u64 {
+        if memory.versions[i].summary is .Some(value) && value.len() > 16384u64 {
             fail StoreError.InvalidArgument
         }
-        if memory.versions[i].change_reason is Option.Some { value } && value.len() > 2048u64 {
+        if memory.versions[i].change_reason is .Some(value) && value.len() > 2048u64 {
             fail StoreError.InvalidArgument
         }
         let _ = try { std.json.Value.parse(memory.versions[i].metadata_json)? } catch {
@@ -71,10 +69,10 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
         {
             fail StoreError.InvalidArgument
         }
-        if memory.provenance[i].source_ref is Option.Some { value } && value.len() > 4096u64 {
+        if memory.provenance[i].source_ref is .Some(value) && value.len() > 4096u64 {
             fail StoreError.InvalidArgument
         }
-        if memory.provenance[i].source_label is Option.Some { value } && value.len() > 512u64 {
+        if memory.provenance[i].source_label is .Some(value) && value.len() > 512u64 {
             fail StoreError.InvalidArgument
         }
         let _ = try { std.json.Value.parse(memory.provenance[i].metadata_json)? } catch {
@@ -83,83 +81,22 @@ priv fn validate_portable_memory(memory: PortableMemory) fails { StoreError } {
     }
 }
 
-priv fn portable_memory(mut tx: sql.Tx, move record: MemoryRecord) -> PortableMemory
-    needs { sql.Db }
-    fails { sql.Error, StoreError }
-{
-    let record_id = record.memory_id.clone()
-    let version_rows = tx.query_as<MemoryVersion>(sql"
-        SELECT memory_id, version, content, summary, metadata_json,
-               recorded_at_ms, recorded_by_agent_id, change_reason
-        FROM memory_versions
-        WHERE memory_id = $record_id
-        ORDER BY version ASC
-    ")?;
-    let versions: Vec<PortableVersion> = version_rows.map(|v: MemoryVersion| -> PortableVersion {
-        PortableVersion {
-            version: v.version,
-            content: v.content.clone(),
-            summary: v.summary.clone(),
-            metadata_json: v.metadata_json.clone(),
-            recorded_at_ms: v.recorded_at_ms,
-            change_reason: v.change_reason.clone(),
-        }
-    })
-    let provenance_rows = tx.query_as<ProvenanceRecord>(sql"
-        SELECT provenance_id, memory_id, memory_version, source_kind, source_ref, source_label,
-               source_timestamp_ms, extraction_method, provider_name, provider_model,
-               metadata_json, created_at_ms
-        FROM provenance
-        WHERE memory_id = $record_id
-        ORDER BY memory_version ASC, provenance_id ASC
-    ")?;
-    let provenance: Vec<PortableProvenance> = provenance_rows.map(|p: ProvenanceRecord| -> PortableProvenance {
-        PortableProvenance {
-            memory_version: p.memory_version,
-            source_kind: p.source_kind.clone(),
-            source_ref: p.source_ref.clone(),
-            source_label: p.source_label.clone(),
-            source_timestamp_ms: p.source_timestamp_ms,
-            extraction_method: p.extraction_method.clone(),
-            provider_name: p.provider_name.clone(),
-            provider_model: p.provider_model.clone(),
-            metadata_json: p.metadata_json.clone(),
-            created_at_ms: p.created_at_ms,
-        }
-    })
-    let portable = PortableMemory {
-        memory_type: record.memory_type,
-        status: record.status,
-        content: record.content,
-        summary: record.summary,
-        current_version: record.current_version,
-        confidence: record.confidence,
-        importance: record.importance,
-        valid_from_ms: record.valid_from_ms,
-        valid_to_ms: record.valid_to_ms,
-        observed_at_ms: record.observed_at_ms,
-        created_at_ms: record.created_at_ms,
-        updated_at_ms: record.updated_at_ms,
-        expires_at_ms: record.expires_at_ms,
-        versions,
-        provenance,
-    }
-    validate_portable_memory(portable)?
-    portable
-}
-
-/// Export one authorized scope as deterministic JSON. Memory, version and provenance arrays are
-/// ordered by stable keys; volatile export timestamps and database-local IDs are omitted.
+/// Export one authorized scope as deterministic JSON using bulk queries (no N+1 per-memory reads).
+/// Memory, version and provenance arrays are ordered by stable keys; volatile export timestamps
+/// and database-local IDs are omitted.
 pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
-    needs { sql.Db }
+    needs { sql.Db, std.sys.Clock }
     fails { sql.Error, StoreError }
 {
+    let ts = std.sys.Clock.wall().ns / 1000000
     sql.tx(|mut tx: sql.Tx| {
         let allowed = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scope_access a
             JOIN agents g ON g.agent_id = a.agent_id
+            JOIN scopes s ON s.scope_id = a.scope_id
             WHERE a.scope_id = $scope_id AND a.agent_id = $actor_agent_id
               AND a.can_read = 1 AND g.disabled_at_ms IS NULL
+              AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $ts)
         ")?;
         if allowed.is_none() { fail StoreError.PermissionDenied }
 
@@ -199,9 +136,79 @@ pub fn export_scope(actor_agent_id: str, scope_id: str) -> str
             LIMIT 10001
         ")?;
         if records.len() > 10000u64 { fail StoreError.InvalidArgument }
-        let exported: Vec<PortableMemory> = Vec.new<PortableMemory>()
+
+        let all_versions = tx.query_as<MemoryVersion>(sql"
+            SELECT v.memory_id, v.version, v.content, v.summary, v.metadata_json,
+                   v.recorded_at_ms, v.recorded_by_agent_id, v.change_reason
+            FROM memory_versions v
+            JOIN memories m ON m.memory_id = v.memory_id
+            WHERE m.scope_id = $scope_id AND m.deleted_at_ms IS NULL
+            ORDER BY v.memory_id ASC, v.version ASC
+        ")?;
+        let all_provenance = tx.query_as<ProvenanceRecord>(sql"
+            SELECT p.provenance_id, p.memory_id, p.memory_version, p.source_kind, p.source_ref,
+                   p.source_label, p.source_timestamp_ms, p.extraction_method, p.provider_name,
+                   p.provider_model, p.metadata_json, p.created_at_ms
+            FROM provenance p
+            JOIN memories m ON m.memory_id = p.memory_id
+            WHERE m.scope_id = $scope_id AND m.deleted_at_ms IS NULL
+            ORDER BY p.memory_id ASC, p.memory_version ASC, p.provenance_id ASC
+        ")?;
+
+        let exported: Vec<PortableMemory> = Vec.with_capacity<PortableMemory>(records.len())
+        let vi: u64 = 0u64
+        let pi: u64 = 0u64
         for i in 0..records.len() {
-            exported.push(portable_memory(mut tx, records[i].clone())?)
+            let rec = records[i].clone()
+            let versions: Vec<PortableVersion> = []
+            while vi < all_versions.len() && all_versions[vi].memory_id == rec.memory_id {
+                let v = all_versions[vi].clone()
+                versions.push(PortableVersion {
+                    version: v.version,
+                    content: v.content,
+                    summary: v.summary,
+                    metadata_json: v.metadata_json,
+                    recorded_at_ms: v.recorded_at_ms,
+                    change_reason: v.change_reason,
+                })
+                vi += 1u64
+            }
+            let provenance: Vec<PortableProvenance> = []
+            while pi < all_provenance.len() && all_provenance[pi].memory_id == rec.memory_id {
+                let p = all_provenance[pi].clone()
+                provenance.push(PortableProvenance {
+                    memory_version: p.memory_version,
+                    source_kind: p.source_kind,
+                    source_ref: p.source_ref,
+                    source_label: p.source_label,
+                    source_timestamp_ms: p.source_timestamp_ms,
+                    extraction_method: p.extraction_method,
+                    provider_name: p.provider_name,
+                    provider_model: p.provider_model,
+                    metadata_json: p.metadata_json,
+                    created_at_ms: p.created_at_ms,
+                })
+                pi += 1u64
+            }
+            let portable = PortableMemory {
+                memory_type: rec.memory_type,
+                status: rec.status,
+                content: rec.content,
+                summary: rec.summary,
+                current_version: rec.current_version,
+                confidence: rec.confidence,
+                importance: rec.importance,
+                valid_from_ms: rec.valid_from_ms,
+                valid_to_ms: rec.valid_to_ms,
+                observed_at_ms: rec.observed_at_ms,
+                created_at_ms: rec.created_at_ms,
+                updated_at_ms: rec.updated_at_ms,
+                expires_at_ms: rec.expires_at_ms,
+                versions,
+                provenance,
+            }
+            validate_portable_memory(portable)?
+            exported.push(move portable)
         }
         let payload = std.json.encode(ExportEnvelope {
             format: "bloodory.scope-export",
@@ -243,8 +250,10 @@ pub fn import_scope(actor_agent_id: str, target_scope_id: str, payload: str) -> 
         let allowed = tx.scalar_opt<i64>(sql"
             SELECT 1 FROM scope_access a
             JOIN agents g ON g.agent_id = a.agent_id
+            JOIN scopes s ON s.scope_id = a.scope_id
             WHERE a.scope_id = $target_scope_id AND a.agent_id = $actor_agent_id
               AND a.can_write = 1 AND g.disabled_at_ms IS NULL
+              AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $imported_at)
         ")?;
         if allowed.is_none() { fail StoreError.PermissionDenied }
 
