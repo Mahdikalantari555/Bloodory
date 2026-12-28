@@ -1,0 +1,728 @@
+namespace bloodory
+
+priv const RANKING_VERSION: str = "hybrid-v2"
+priv const MAX_QUERY_TERMS: u64 = 16u64
+priv const MAX_RECALL_LIMIT: u64 = 100u64
+priv const MAX_GRAPH_DEPTH: u64 = 3u64
+priv const MAX_CANDIDATES: u64 = 500u64
+priv const MAX_INSPECT_PKS: u64 = 2000u64
+priv const LN2: f64 = 0.6931471805599453
+
+priv fn is_word_scalar(c: u32) -> bool {
+    if c < 128u32 {
+        return (c >= 97u32 && c <= 122u32)
+            || (c >= 65u32 && c <= 90u32)
+            || (c >= 48u32 && c <= 57u32)
+    }
+    // Exclude Latin-1 punctuation/spaces, Arabic/Persian punctuation & tatweel,
+    // general punctuation & ZWNJ/ZWJ/bidi marks, supplemental/CJK punctuation, and BOM.
+    if c >= 160u32 && c <= 191u32 { return false }
+    if c == 1548u32 || c == 1563u32 || c == 1567u32 || c == 1600u32 || c == 1748u32 { return false }
+    if c >= 1642u32 && c <= 1645u32 { return false }
+    if c >= 8192u32 && c <= 8303u32 { return false }
+    if c >= 11776u32 && c <= 11903u32 { return false }
+    if c >= 12288u32 && c <= 12351u32 { return false }
+    if c >= 65281u32 && c <= 65295u32 { return false }
+    if c >= 65306u32 && c <= 65312u32 { return false }
+    if c >= 65339u32 && c <= 65344u32 { return false }
+    if c >= 65371u32 && c <= 65381u32 { return false }
+    if c == 65279u32 { return false }
+    true
+}
+
+priv fn normalize_scalar(c: u32) -> u32 {
+    if c >= 65u32 && c <= 90u32 { return c + 32u32 }
+    // Fold Arabic Yeh/Alef Maksura -> Persian Yeh, Arabic Kaf -> Persian Kaf for matching.
+    if c == 1610u32 || c == 1609u32 { return 1740u32 }
+    if c == 1603u32 { return 1705u32 }
+    c
+}
+
+priv fn normalize_for_match(raw: str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        std.text.push_scalar(mut out, normalize_scalar(c))
+    }
+    out
+}
+
+priv fn alt_scalar(c: u32, to_ar: bool) -> u32 {
+    if to_ar {
+        if c == 1740u32 { return 1610u32 }
+        if c == 1705u32 { return 1603u32 }
+        return c
+    }
+    if c == 1610u32 || c == 1609u32 { return 1740u32 }
+    if c == 1603u32 { return 1705u32 }
+    c
+}
+
+priv fn lower_ascii_scalar(c: u32) -> u32 {
+    if c >= 65u32 && c <= 90u32 { c + 32u32 } else { c }
+}
+
+/// Produce the alternate Arabic/Persian Yeh/Kaf spelling when a token contains either form,
+/// so FTS5 matches both spellings without changing stored content or schema.
+priv fn persian_arabic_alt(term: str) -> Option<str> {
+    let has_ar = false
+    let has_fa = false
+    for c in term.chars() {
+        if c == 1610u32 || c == 1609u32 || c == 1603u32 { has_ar = true }
+        if c == 1740u32 || c == 1705u32 { has_fa = true }
+    }
+    if !has_ar && !has_fa { return .None }
+    let alt = ""
+    let to_ar = has_fa && !has_ar
+    for c in term.chars() {
+        std.text.push_scalar(mut alt, alt_scalar(c, to_ar))
+    }
+    if alt == term { .None } else { .Some(alt) }
+}
+
+priv fn ln_approx(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    let y = x
+    let k: i64 = 0i64
+    while y >= 2.0 {
+        y = y / 2.0
+        k += 1i64
+    }
+    while y < 0.5 {
+        y = y * 2.0
+        k -= 1i64
+    }
+    let t = (y - 1.0) / (y + 1.0)
+    let t2 = t * t
+    let term = t
+    let sum = term
+    for n in 1..6 {
+        term = term * t2
+        sum = sum + term / (2 * n + 1).to_f64()
+    }
+    2.0 * sum + k.to_f64() * LN2
+}
+
+priv fn bm25_idf(n_docs: f64, df: f64) -> f64 {
+    if df <= 0.0 || n_docs <= 0.0 { return 0.0 }
+    let ratio = (n_docs - df + 0.5) / (df + 0.5)
+    let v = ln_approx(1.0 + ratio)
+    if v < 0.05 { 0.05 } else { v }
+}
+
+priv fn is_fts_keyword(term: str) -> bool {
+    term == "and" || term == "or" || term == "not" || term == "near"
+}
+
+@derive(Copy, sql.Row)
+priv struct FtsRowId {
+    rowid: i64,
+}
+
+@derive(sql.Row)
+priv struct AuthPkRow {
+    memory_pk: i64,
+    scope_id: str,
+}
+
+@derive(Copy)
+priv struct ScoredPk {
+    memory_pk: i64,
+    idf_sum: f64,
+}
+
+priv fn compare_scored_pks(a: ScoredPk, b: ScoredPk) -> Ordering {
+    if a.idf_sum > b.idf_sum { return .Less }
+    if a.idf_sum < b.idf_sum { return .Greater }
+    if a.memory_pk > b.memory_pk { return .Less }
+    if a.memory_pk < b.memory_pk { return .Greater }
+    .Equal
+}
+
+/// Extract normalized UTF-8 word tokens aligned with SQLite FTS5 `unicode61`.
+/// Keeps ASCII alphanumerics (lowercased) and Unicode word scalars (including Persian/Arabic),
+/// splitting on punctuation, whitespace, underscore, and ZWNJ/ZWJ marks.
+priv fn tokenize_query(raw: str) -> Vec<str> {
+    let terms: Vec<str> = []
+    let seen: Set<str> = Set.new<str>()
+    let buf = ""
+    for c in raw.chars() {
+        if is_word_scalar(c) {
+            std.text.push_scalar(mut buf, lower_ascii_scalar(c))
+        } else if !buf.is_empty() {
+            let norm_key = normalize_for_match(buf)
+            if buf.len() <= 128u64 && !seen.contains(norm_key) {
+                seen.insert(norm_key)
+                terms.push(buf.clone())
+                if terms.len() >= MAX_QUERY_TERMS { return terms }
+            }
+            buf.clear()
+        }
+    }
+    if !buf.is_empty() && terms.len() < MAX_QUERY_TERMS {
+        let norm_key = normalize_for_match(buf)
+        if buf.len() <= 128u64 && !seen.contains(norm_key) {
+            terms.push(buf)
+        }
+    }
+    terms
+}
+
+priv fn lexical_score(
+    content: str,
+    summary_opt: Option<str>,
+    raw_query: str,
+    norm_terms: [str],
+    term_idfs: [f64],
+) -> f64 {
+    if norm_terms.len() == 0u64 { return 0.0 }
+    let norm_content = normalize_for_match(content)
+    let norm_summary = normalize_for_match(summary_opt ?? "")
+    let matched_w: f64 = 0.0
+    let summary_w: f64 = 0.0
+    let total_w: f64 = 0.0
+    for i in 0..norm_terms.len() {
+        let w = if i < term_idfs.len() && term_idfs[i] > 0.0 { term_idfs[i] } else { 1.0 }
+        total_w = total_w + w
+        let in_content = norm_content.contains(norm_terms[i])
+        let in_summary = norm_summary.contains(norm_terms[i])
+        if in_content || in_summary {
+            matched_w = matched_w + w
+        }
+        if in_summary {
+            summary_w = summary_w + w
+        }
+    }
+    if total_w <= 0.0 { return 0.0 }
+    let coverage = matched_w / total_w
+    let summary_bonus = (summary_w / total_w) * 0.2
+    let norm_query = normalize_for_match(raw_query.trim())
+    let phrase_bonus = if norm_query.len() > 0u64 && (norm_content.contains(norm_query) || norm_summary.contains(norm_query)) {
+        0.25
+    } else {
+        0.0
+    }
+    let score = coverage * 0.55 + summary_bonus + phrase_bonus
+    if score > 1.0 { 1.0 } else { score }
+}
+
+priv struct Candidate {
+    memory: MemoryRecord,
+    matched_version: i64,
+    lexical: f64,
+    structured: f64,
+    temporal: f64,
+    graph: f64,
+    total: f64,
+    matched_via: Vec<str>,
+}
+
+priv struct EdgeNeighbor {
+    memory_id: str,
+    weight: f64,
+}
+
+@derive(sql.Row)
+priv struct RelEdgeRow {
+    from_memory_id: str,
+    to_memory_id: str,
+    weight: Option<f64>,
+}
+
+@derive(sql.Row)
+priv struct ScopeIdRow {
+    scope_id: str,
+}
+
+@derive(sql.Row)
+priv struct ProvSummaryRow {
+    memory_id: str,
+    source_kind: str,
+    source_label: Option<str>,
+}
+
+priv fn passes_filters(
+    m: MemoryRecord,
+    allowed_types: Set<str>,
+    allowed_statuses: Set<str>,
+    valid_at_ms: Option<i64>,
+    observed_from_ms: Option<i64>,
+    observed_to_ms: Option<i64>,
+    min_confidence: Option<f64>,
+    min_importance: Option<f64>,
+    include_expired: bool,
+    now: i64,
+) -> bool {
+    if !include_expired {
+        if m.expires_at_ms is .Some(exp) && exp <= now { return false }
+    }
+    if !allowed_types.is_empty() && !allowed_types.contains(m.memory_type) { return false }
+    if !allowed_statuses.is_empty() && !allowed_statuses.contains(m.status) { return false }
+    if valid_at_ms is .Some(t) {
+        if m.valid_from_ms is .Some(f) && f > t { return false }
+        if m.valid_to_ms is .Some(to_v) && to_v < t { return false }
+    }
+    if observed_from_ms is .Some(of_ms) {
+        match m.observed_at_ms {
+            .Some(obs) if obs >= of_ms => (),
+            _ => return false,
+        }
+    }
+    if observed_to_ms is .Some(ot_ms) {
+        match m.observed_at_ms {
+            .Some(obs) if obs <= ot_ms => (),
+            _ => return false,
+        }
+    }
+    if min_confidence is .Some(mc) {
+        match m.confidence {
+            .Some(c) if c >= mc => (),
+            _ => return false,
+        }
+    }
+    if min_importance is .Some(mi) {
+        match m.importance {
+            .Some(im) if im >= mi => (),
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn compute_total(lex: f64, stru: f64, temp: f64, grp: f64) -> f64 {
+    lex * 0.55 + grp * 0.25 + temp * 0.10 + stru * 0.10
+}
+
+priv fn compare_candidates(a: Candidate, b: Candidate) -> Ordering {
+    if a.total > b.total { return .Less }
+    if a.total < b.total { return .Greater }
+    if a.memory.updated_at_ms > b.memory.updated_at_ms { return .Less }
+    if a.memory.updated_at_ms < b.memory.updated_at_ms { return .Greater }
+    if a.memory.memory_id < b.memory.memory_id { return .Less }
+    if a.memory.memory_id > b.memory.memory_id { return .Greater }
+    .Equal
+}
+
+/// Hybrid retrieval combining lexical (FTS5), structured, temporal (valid/observed/recorded),
+/// and bounded graph traversal. Scope authorization is ALWAYS enforced before any candidate is
+/// scored or returned. Ranking is fully deterministic.
+pub fn recall(actor_agent_id: str, q: RecallQuery) -> RecallResult
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error, StoreError }
+{
+    if q.limit == 0u64 || q.limit > MAX_RECALL_LIMIT { fail StoreError.InvalidArgument }
+    if q.graph_depth > MAX_GRAPH_DEPTH { fail StoreError.InvalidArgument }
+    if q.query.len() > 4096u64 { fail StoreError.InvalidArgument }
+    for i in 0..q.memory_types.len() {
+        if MemoryType.parse(q.memory_types[i]).is_none() { fail StoreError.InvalidArgument }
+    }
+    for i in 0..q.statuses.len() {
+        if MemoryStatus.parse(q.statuses[i]).is_none() { fail StoreError.InvalidArgument }
+    }
+
+    let now = now_ms()
+    let allowed_types: Set<str> = Set.new<str>()
+    for i in 0..q.memory_types.len() { allowed_types.insert(q.memory_types[i].clone()) }
+    let allowed_statuses: Set<str> = Set.new<str>()
+    for i in 0..q.statuses.len() { allowed_statuses.insert(q.statuses[i].clone()) }
+
+    let terms = tokenize_query(q.query)
+    let norm_terms: Vec<str> = []
+    for i in 0..terms.len() {
+        norm_terms.push(normalize_for_match(terms[i]))
+    }
+    let has_lexical = terms.len() > 0u64
+    let include_expired = q.include_expired
+
+    sql.tx(|mut tx: sql.Tx| {
+        // Step 1: resolve authorized, non-expired scopes BEFORE reading any memory content.
+        let authorized_rows = tx.query_as<ScopeIdRow>(sql"
+            SELECT s.scope_id
+            FROM scopes s
+            JOIN scope_access a ON a.scope_id = s.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+            JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+            WHERE s.expires_at_ms IS NULL OR s.expires_at_ms > $now
+            ORDER BY s.scope_id ASC
+        ")?;
+        let auth_set: Set<str> = Set.new<str>()
+        for i in 0..authorized_rows.len() {
+            auth_set.insert(authorized_rows[i].scope_id.clone())
+        }
+        let target_scopes: Vec<str> = []
+        let target_set: Set<str> = Set.new<str>()
+        if q.scope_ids.len() == 0u64 {
+            for i in 0..authorized_rows.len() {
+                target_set.insert(authorized_rows[i].scope_id.clone())
+                target_scopes.push(authorized_rows[i].scope_id.clone())
+            }
+        } else {
+            for i in 0..q.scope_ids.len() {
+                let sid = q.scope_ids[i].clone()
+                if auth_set.contains(sid) && !target_set.contains(sid) {
+                    target_set.insert(sid.clone())
+                    target_scopes.push(sid)
+                }
+            }
+        }
+        if target_scopes.is_empty() {
+            return RecallResult {
+                hits: [],
+                scopes_searched: [],
+                ranking_version: RANKING_VERSION,
+            }
+        }
+
+        // Step 2: gather authorized candidates.
+        // Lexical path intersects FTS5 hits against ALL authorized PKs (no recency LIMIT drop),
+        // computes BM25-style IDF strictly over the authorized corpus, and fetches top matches by PK.
+        let candidates: Vec<Candidate> = []
+        let cand_index: Map<str, u64> = Map.new<str, u64>()
+        let has_temporal = q.valid_at_ms.is_some() || q.recorded_at_ms.is_some()
+            || q.observed_from_ms.is_some() || q.observed_to_ms.is_some()
+        let term_idfs: Vec<f64> = []
+
+        if has_lexical && q.recorded_at_ms.is_none() {
+            let auth_pk_rows = tx.query_as<AuthPkRow>(sql"
+                SELECT m.memory_pk, m.scope_id
+                FROM memories m
+                JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+                JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+                JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $now)
+                WHERE m.deleted_at_ms IS NULL
+                  AND ($include_expired = 1 OR m.expires_at_ms IS NULL OR m.expires_at_ms > $now)
+            ")?;
+            let auth_pks: Set<i64> = Set.new<i64>()
+            for ai in 0..auth_pk_rows.len() {
+                if target_set.contains(auth_pk_rows[ai].scope_id) {
+                    auth_pks.insert(auth_pk_rows[ai].memory_pk)
+                }
+            }
+            if auth_pks.is_empty() {
+                return RecallResult {
+                    hits: [],
+                    scopes_searched: target_scopes,
+                    ranking_version: RANKING_VERSION,
+                }
+            }
+            let n_docs = auth_pks.len().to_f64()
+            let pk_scores: Map<i64, f64> = Map.new<i64, f64>()
+
+            for ti in 0..terms.len() {
+                let term = terms[ti].clone()
+                if is_fts_keyword(term) {
+                    term_idfs.push(0.0)
+                    continue
+                }
+                let term_hits: Set<i64> = Set.new<i64>()
+                let rows = tx.query_as<FtsRowId>(sql"
+                    SELECT rowid FROM memories_fts WHERE memories_fts MATCH $term
+                ")?;
+                for ri in 0..rows.len() {
+                    let rpk = rows[ri].rowid
+                    if auth_pks.contains(rpk) {
+                        term_hits.insert(rpk)
+                    }
+                }
+                if persian_arabic_alt(term) is .Some(alt_term) {
+                    let alt_rows = tx.query_as<FtsRowId>(sql"
+                        SELECT rowid FROM memories_fts WHERE memories_fts MATCH $alt_term
+                    ")?;
+                    for ri in 0..alt_rows.len() {
+                        let rpk = alt_rows[ri].rowid
+                        if auth_pks.contains(rpk) {
+                            term_hits.insert(rpk)
+                        }
+                    }
+                }
+                let df = term_hits.len().to_f64()
+                let idf = bm25_idf(n_docs, df)
+                term_idfs.push(idf)
+                if df > 0.0 {
+                    let hit_view = term_hits.items_view()
+                    for hi in 0..hit_view.len() {
+                        let pk = hit_view[hi]
+                        let prev = pk_scores.lookup(pk) ?? 0.0
+                        pk_scores.insert(pk, prev + idf)
+                    }
+                }
+            }
+
+            if pk_scores.len() == 0u64 {
+                return RecallResult {
+                    hits: [],
+                    scopes_searched: target_scopes,
+                    ranking_version: RANKING_VERSION,
+                }
+            }
+
+            let ranked_pks: Vec<ScoredPk> = Vec.with_capacity<ScoredPk>(pk_scores.len())
+            let pk_keys = pk_scores.keys_view()
+            for ki in 0..pk_keys.len() {
+                let pk = pk_keys[ki]
+                ranked_pks.push(ScoredPk { memory_pk: pk, idf_sum: pk_scores.lookup(pk) ?? 0.0 })
+            }
+            ranked_pks.sort_by(compare_scored_pks)
+
+            let inspect_cap = if ranked_pks.len() < MAX_INSPECT_PKS { ranked_pks.len() } else { MAX_INSPECT_PKS }
+            for ri in 0..inspect_cap {
+                if candidates.len() >= MAX_CANDIDATES { break }
+                let pk = ranked_pks[ri].memory_pk
+                let row_opt = tx.query_opt<MemoryRecord>(sql"
+                    SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
+                           m.content, m.summary, m.current_version, m.confidence, m.importance,
+                           m.valid_from_ms, m.valid_to_ms, m.observed_at_ms, m.created_at_ms,
+                           m.updated_at_ms, m.expires_at_ms
+                    FROM memories m
+                    JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+                    JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+                    JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $now)
+                    WHERE m.memory_pk = $pk AND m.deleted_at_ms IS NULL
+                ")?;
+                let .Some(m) = row_opt else { continue }
+                if !target_set.contains(m.scope_id) { continue }
+                if !passes_filters(
+                    m, allowed_types, allowed_statuses,
+                    q.valid_at_ms, q.observed_from_ms, q.observed_to_ms,
+                    q.min_confidence, q.min_importance, q.include_expired, now,
+                ) {
+                    continue
+                }
+                let lex = lexical_score(m.content, m.summary, q.query, norm_terms.view_of(), term_idfs.view_of())
+                if lex == 0.0 { continue }
+                let stru = (m.importance ?? 0.5) * 0.5 + (m.confidence ?? 0.5) * 0.5
+                let temp = if has_temporal { 1.0 } else { 0.5 }
+                let via: Vec<str> = ["lexical", "structured"]
+                if has_temporal { via.push("temporal") }
+                let total = compute_total(lex, stru, temp, 0.0)
+                let mid = m.memory_id.clone()
+                let mver = m.current_version
+                cand_index.insert(mid, candidates.len())
+                candidates.push(Candidate {
+                    memory: m,
+                    matched_version: mver,
+                    lexical: lex,
+                    structured: stru,
+                    temporal: temp,
+                    graph: 0.0,
+                    total,
+                    matched_via: via,
+                })
+            }
+        } else {
+            let auth_rows = tx.query_as<MemoryRecord>(sql"
+                SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
+                       m.content, m.summary, m.current_version, m.confidence, m.importance,
+                       m.valid_from_ms, m.valid_to_ms, m.observed_at_ms, m.created_at_ms,
+                       m.updated_at_ms, m.expires_at_ms
+                FROM memories m
+                JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+                JOIN agents g ON g.agent_id = a.agent_id AND g.disabled_at_ms IS NULL
+                JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $now)
+                WHERE m.deleted_at_ms IS NULL
+                ORDER BY m.updated_at_ms DESC, m.memory_id ASC
+                LIMIT 2000
+            ")?;
+            for i in 0..auth_rows.len() {
+                if candidates.len() >= MAX_CANDIDATES { break }
+                let m = auth_rows[i].clone()
+                if !target_set.contains(m.scope_id) { continue }
+
+                // Recorded-time (as-of) projection substitution.
+                let matched_version = m.current_version
+                if q.recorded_at_ms is .Some(as_of) {
+                    let mid = m.memory_id.clone()
+                    let ver_opt = tx.query_opt<MemoryVersion>(sql"
+                        SELECT memory_id, version, content, summary, metadata_json,
+                               recorded_at_ms, recorded_by_agent_id, change_reason
+                        FROM memory_versions
+                        WHERE memory_id = $mid AND recorded_at_ms <= $as_of
+                        ORDER BY version DESC
+                        LIMIT 1
+                    ")?;
+                    let .Some(ver) = ver_opt else { continue }
+                    m.content = ver.content
+                    m.summary = ver.summary
+                    matched_version = ver.version
+                }
+
+                if !passes_filters(
+                    m, allowed_types, allowed_statuses,
+                    q.valid_at_ms, q.observed_from_ms, q.observed_to_ms,
+                    q.min_confidence, q.min_importance, q.include_expired, now,
+                ) {
+                    continue
+                }
+
+                let lex = if has_lexical {
+                    lexical_score(m.content, m.summary, q.query, norm_terms.view_of(), term_idfs.view_of())
+                } else {
+                    0.0
+                }
+                if has_lexical && lex == 0.0 { continue }
+
+                let stru = (m.importance ?? 0.5) * 0.5 + (m.confidence ?? 0.5) * 0.5
+                let temp = if has_temporal { 1.0 } else { 0.5 }
+                let via: Vec<str> = []
+                if has_lexical { via.push("lexical") }
+                via.push("structured")
+                if has_temporal { via.push("temporal") }
+                let total = compute_total(lex, stru, temp, 0.0)
+                let mid = m.memory_id.clone()
+                cand_index.insert(mid, candidates.len())
+                candidates.push(Candidate {
+                    memory: m,
+                    matched_version,
+                    lexical: lex,
+                    structured: stru,
+                    temporal: temp,
+                    graph: 0.0,
+                    total,
+                    matched_via: via,
+                })
+            }
+        }
+
+        // Step 3: bounded cycle-safe graph expansion over authorized relations.
+        if q.graph_depth > 0u64 && !candidates.is_empty() {
+            let frontier: Vec<(str, f64)> = []
+            let visited: Set<str> = Set.new<str>()
+            for i in 0..candidates.len() {
+                let id = candidates[i].memory.memory_id.clone()
+                visited.insert(id.clone())
+                frontier.push((id, 1.0))
+            }
+            for _ in 0..q.graph_depth {
+                if frontier.is_empty() || candidates.len() >= MAX_CANDIDATES { break }
+                let next_frontier: Vec<(str, f64)> = []
+                for fi in 0..frontier.len() {
+                    let (src_id, base_weight) = frontier[fi].clone()
+                    let edges = tx.query_as<RelEdgeRow>(sql"
+                        SELECT r.from_memory_id, r.to_memory_id, r.weight
+                        FROM relations r
+                        JOIN memories fm ON fm.memory_id = r.from_memory_id AND fm.deleted_at_ms IS NULL
+                        JOIN memories tm ON tm.memory_id = r.to_memory_id AND tm.deleted_at_ms IS NULL
+                        JOIN scope_access fa ON fa.scope_id = fm.scope_id AND fa.agent_id = $actor_agent_id AND fa.can_read = 1
+                        JOIN scope_access ta ON ta.scope_id = tm.scope_id AND ta.agent_id = $actor_agent_id AND ta.can_read = 1
+                        WHERE r.from_memory_id = $src_id OR r.to_memory_id = $src_id
+                        ORDER BY r.relation_id ASC
+                        LIMIT 64
+                    ")?;
+                    for ei in 0..edges.len() {
+                        let neighbor_id = if edges[ei].from_memory_id == src_id {
+                            edges[ei].to_memory_id.clone()
+                        } else {
+                            edges[ei].from_memory_id.clone()
+                        }
+                        let grp_score = base_weight * 0.5 * (edges[ei].weight ?? 0.8)
+                        if visited.contains(neighbor_id) {
+                            if cand_index.lookup(neighbor_id) is .Some(idx) {
+                                if grp_score > candidates[idx].graph {
+                                    candidates[idx].graph = grp_score
+                                    candidates[idx].total = compute_total(
+                                        candidates[idx].lexical,
+                                        candidates[idx].structured,
+                                        candidates[idx].temporal,
+                                        candidates[idx].graph,
+                                    )
+                                    if !candidates[idx].matched_via.contains("graph") {
+                                        candidates[idx].matched_via.push("graph")
+                                    }
+                                }
+                            }
+                            continue
+                        }
+                        let n_opt = tx.query_opt<MemoryRecord>(sql"
+                            SELECT m.memory_id, m.scope_id, m.created_by_agent_id, m.memory_type, m.status,
+                                   m.content, m.summary, m.current_version, m.confidence, m.importance,
+                                   m.valid_from_ms, m.valid_to_ms, m.observed_at_ms, m.created_at_ms,
+                                   m.updated_at_ms, m.expires_at_ms
+                            FROM memories m
+                            JOIN scope_access a ON a.scope_id = m.scope_id AND a.agent_id = $actor_agent_id AND a.can_read = 1
+                            JOIN scopes s ON s.scope_id = m.scope_id AND (s.expires_at_ms IS NULL OR s.expires_at_ms > $now)
+                            WHERE m.memory_id = $neighbor_id AND m.deleted_at_ms IS NULL
+                        ")?;
+                        let .Some(nm) = n_opt else { continue }
+                        if !target_set.contains(nm.scope_id) { continue }
+                        if !passes_filters(
+                            nm, allowed_types, allowed_statuses,
+                            q.valid_at_ms, q.observed_from_ms, q.observed_to_ms,
+                            q.min_confidence, q.min_importance, q.include_expired, now,
+                        ) {
+                            continue
+                        }
+                        visited.insert(neighbor_id.clone())
+                        let stru = (nm.importance ?? 0.5) * 0.5 + (nm.confidence ?? 0.5) * 0.5
+                        let temp = if has_temporal { 1.0 } else { 0.5 }
+                        let total = compute_total(0.0, stru, temp, grp_score)
+                        let nm_ver = nm.current_version
+                        cand_index.insert(neighbor_id.clone(), candidates.len())
+                        candidates.push(Candidate {
+                            memory: nm,
+                            matched_version: nm_ver,
+                            lexical: 0.0,
+                            structured: stru,
+                            temporal: temp,
+                            graph: grp_score,
+                            total,
+                            matched_via: ["graph"],
+                        })
+                        next_frontier.push((neighbor_id, grp_score))
+                        if candidates.len() >= MAX_CANDIDATES { break }
+                    }
+                    if candidates.len() >= MAX_CANDIDATES { break }
+                }
+                frontier = next_frontier
+            }
+        }
+
+        // Step 4: deterministic sort and truncate, attach provenance summaries.
+        candidates.sort_by(compare_candidates)
+        let take = if candidates.len() < q.limit { candidates.len() } else { q.limit }
+        let hits: Vec<RecallHit> = Vec.with_capacity<RecallHit>(take)
+        for i in 0..take {
+            let c = candidates[i].clone()
+            let mid = c.memory.memory_id.clone()
+            let mver = c.matched_version
+            let prov_rows = tx.query_as<ProvSummaryRow>(sql"
+                SELECT memory_id, source_kind, source_label
+                FROM provenance
+                WHERE memory_id = $mid AND memory_version = $mver
+                ORDER BY provenance_id ASC
+            ")?;
+            let prov_sum: Vec<str> = []
+            for pi in 0..prov_rows.len() {
+                let pr = prov_rows[pi].clone()
+                if pr.source_label is .Some(lbl) {
+                    prov_sum.push("${pr.source_kind}:$lbl")
+                } else {
+                    prov_sum.push(pr.source_kind)
+                }
+            }
+            let explanation: Option<ScoreBreakdown> = if q.explain {
+                .Some(ScoreBreakdown {
+                    lexical: c.lexical,
+                    structured: c.structured,
+                    temporal: c.temporal,
+                    graph: c.graph,
+                    total: c.total,
+                    ranking_version: RANKING_VERSION,
+                })
+            } else {
+                .None
+            }
+            hits.push(RecallHit {
+                memory: c.memory,
+                matched_version: mver,
+                score: c.total,
+                matched_via: c.matched_via,
+                provenance_summary: prov_sum,
+                explanation,
+            })
+        }
+
+        RecallResult {
+            hits,
+            scopes_searched: target_scopes,
+            ranking_version: RANKING_VERSION,
+        }
+    })?
+}
