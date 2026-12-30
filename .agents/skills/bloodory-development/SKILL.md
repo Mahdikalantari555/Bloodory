@@ -7,7 +7,7 @@ description: Develop Bloodory, the Blood-native agent memory engine. Use for arc
 
 ## Mission and product constraints
 
-Bloodory is a local-first, Blood-native memory engine, not an agent framework. Keep the engine provider-neutral and deterministic without an LLM.
+Bloodory is a local-first, Blood-native memory engine, not an agent framework. Keep the engine provider-neutral, deterministic without an LLM, and **Blood-only**: do not introduce a Rust native worker, Node runtime dependency, or other non-Blood runtime adapters (even though sibling projects such as `RobLe3/bloodgraph` use a Rust `rusqlite` worker). Solve `bsqlite`/`mcp`/transport gaps inside Blood or by evaluating newer Blood toolchains.
 
 The committed specifications are the source of truth:
 - `docs/PRODUCT_SPEC.md`
@@ -80,8 +80,12 @@ The official Blood skill notes that `blood test` is selective and may not cover 
 - Never force-push or rewrite shared history.
 - Report what is implemented, tested, committed, pushed, and still blocked separately.
 
-## Current repository state (2026-12-28)
+## Current repository state (2026-12-30)
 
-G0 and G1 are complete and merged on `main`. On branch `feat/shared-memory-mvp`, the repository has been upgraded to Blood `0.0.25` with schema v2 (`relations`, `idempotency_keys`, `audit_events` delete guard, external-content `memories_fts`), G1 gap fixes (`init_storage`, admin/list/revoke helpers, expiry enforcement, bulk export), `forget_memory`, `create_relation`/`list_relations`, offline `backup_database`, hybrid-v2 `recall` (Unicode/Persian + IDF ranking over all authorized rows), a unified CLI, a loopback-only HTTP daemon (`127.0.0.1`), and an MCP stdio adapter (`pkg/mcp` + `mcp.stdio`).
+G0 and G1 are complete and merged on `main`. On branch `feat/shared-memory-mvp` (pushed through `1be056d`), the repository has been upgraded to Blood `0.0.25` with schema v2 (`relations`, `idempotency_keys`, `audit_events` delete guard, external-content `memories_fts`), G1 gap fixes (`init_storage`, admin/list/revoke helpers, expiry enforcement, bulk export), `forget_memory`, `create_relation`/`list_relations`, offline `backup_database`, hybrid-v2 `recall` (Unicode/Persian + IDF ranking over all authorized rows), a unified CLI, a loopback-only HTTP daemon (`127.0.0.1`), and an MCP stdio adapter (`pkg/mcp` + `mcp.stdio`).
 
-Remaining work includes conflict cases, consolidation preview/apply, online daemon backup/restore, `import_scope` deduplication, semantic/vector retrieval, multi-process/crash fault injection, fuzzing, and larger benchmarks.
+Queued Blood-only next items (2026-12-30, including pure-Blood ideas adapted from inspecting `RobLe3/bloodgraph`):
+- Add MCP `readOnlyHint` behavioral annotations and a hard response byte budget (e.g., `64 KiB` cap with explicit omissions reporting) on `bloodory_recall` and other read tools.
+- Harden `import_scope` with strict snapshot validation (schema/producer/completeness checks) and deduplication before import.
+- Evaluate Blood `0.0.28` for `pkg/bsqlite` (e.g., `VACUUM INTO`, FTS5 capabilities) and `pkg/mcp` improvements before deciding on a toolchain upgrade.
+- Existing roadmap items: conflict cases, consolidation preview/apply, online daemon backup/restore, semantic/vector retrieval, multi-process/crash fault injection, fuzzing, and larger benchmarks.

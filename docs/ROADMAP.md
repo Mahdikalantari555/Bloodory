@@ -1,9 +1,15 @@
 # Bloodory Roadmap and Verification Plan
 
 **Status:** MVP plan — Blood `0.0.25`, G0/G1 complete; G2/G3/G4 vertical slice implemented on `feat/shared-memory-mvp` (2026-12-28)
-**Date:** 2026-12-28
+**Date:** 2026-12-30
 
 > **2026-12-28 update:** Upgraded toolchain pin from `0.0.22` to `0.0.25` (11 locked dependencies including `mcp`, `mcp.stdio`, `http`). Added schema v2 (`relations`, `idempotency_keys`, `audit_events` delete trigger, external-content `memories_fts`), `init_storage()`, admin/list/revoke helpers, expiry enforcement, bulk export, `forget_memory`, `create_relation`/`list_relations`, offline `backup_database`, hybrid-v2 `recall` (Unicode/Persian + IDF ranking across all authorized rows), unified CLI, loopback-only HTTP daemon (`/v1/*` on `127.0.0.1`), and MCP stdio adapter (`pkg/mcp` + `mcp.stdio`). Conflict cases, consolidation preview/apply, online daemon backup/restore, `import_scope` deduplication, and G5 hardening remain open.
+>
+> **2026-12-30 decision & queue (Blood-only):** Bloodory will remain strictly **Blood-only** (no Rust native worker, Node runtime dependency, or other non-Blood runtime adapters, even though sibling project `RobLe3/bloodgraph` uses a Rust `rusqlite` worker). Pure-Blood items queued for future sessions:
+> - **MCP response safety:** add `readOnlyHint` behavioral annotations and a hard response byte budget (e.g., `64 KiB` cap with explicit omissions reporting) on `bloodory_recall` and other read tools.
+> - **Strict `import_scope`:** validate snapshot schema, producer metadata, and completeness, and deduplicate entries before importing into canonical storage.
+> - **Toolchain check (Blood `0.0.28`):** inspect `pkg/bsqlite` (e.g., `VACUUM INTO`, FTS5 query limitations) and `pkg/mcp` improvements in Blood `0.0.28` before deciding on a pinned upgrade.
+> - **Open core roadmap:** conflict cases, consolidation preview/apply, online daemon backup/restore, multi-process/crash fault injection, fuzzing, and larger benchmarks.
 
 ## 1. Delivery strategy
 
